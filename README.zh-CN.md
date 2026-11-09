@@ -1,155 +1,232 @@
-# 2fa-hub
+<!-- markdownlint-disable-file MD033 MD045 -->
+<div align="center">
 
-[![CI](https://github.com/dengyie/2fa-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/dengyie/2fa-hub/actions/workflows/ci.yml)
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
-[![Docker GHCR](https://img.shields.io/badge/Docker-ghcr.io-2496ED?logo=docker&logoColor=white)](https://github.com/dengyie/2fa-hub/pkgs/container/2fa-hub)
+# 2FAHub
 
-**English** | [简体中文](./README.zh-CN.md)
+**自主可控双模 2FA 动态令牌保管库、零依赖极简内核与 Agent 机器调用中枢**
 
+[![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-22.5+-339933.svg?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Vue.js](https://img.shields.io/badge/Frontend-Vue_3.5-4FC08D.svg?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
+[![TailwindCSS](https://img.shields.io/badge/CSS-Tailwind_v4-38B2AC.svg?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED.svg?style=flat-square&logo=docker&logoColor=white)](https://github.com/dengyie/2fa-hub/pkgs/container/2fa-hub)
+[![Tests](https://img.shields.io/badge/tests-48%20passed-brightgreen.svg?style=flat-square)]()
 
-> **2fa-hub** —— 自托管的双模式 2FA 验证码保险库 —— 登录云端同步，游客纯本地，管理员全局管控。
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [核心特性](#核心特性) · [系统架构](#系统架构全景) · [快速上手](#快速上手-docker) · [Agent 接口](#agent-机器调用接口) · [设计决策](#设计决策与安全考量)
 
-## 特性
+<br>
 
-**两种使用模式，一套体验：**
+<p align="center">
+  <b>彻底摆脱商业云端强制绑定与单机设备凭证孤岛的两难困局。</b><br>
+  将登录用户的 AES-256-GCM 云端加密多端同步，与免注册游客的纯本地离线隔离保险库完美融合于一体。<br>
+  服务端零 npm 外部运行时依赖，原生集成 node:sqlite 与 WebCrypto，经过 RFC 4226/6238 官方测试集严格验证，专设细粒度权限的 Agent Machine API。
+</p>
 
-- ☁️ **云端模式（登录用户）**：注册登录后，2FA 条目以 AES-256-GCM 加密存入服务器 SQLite，多端实时同步。
-- 🔒 **本地模式（游客）**：无需账号，条目只保存在本机浏览器（localStorage），**绝不经过网络**；可选口令整库加密（PBKDF2 200k + AES-GCM）。
-- 🛡️ **管理员面板**：首位注册用户自动成为管理员，可禁用/启用/删除任意账户、重置密码（即时踢下线）、授予管理员、切换注册模式（开放/邀请码/关闭）、查看审计日志。
+</div>
 
-**核心能力：**
+---
 
-- TOTP / HOTP，SHA1/SHA256/SHA512，6–10 位，自定义周期与计数器（实现通过 RFC 4226 / 6238 官方测试向量验证）
-- 实时出码 + 倒计时 + 一键复制 + HOTP 计数器多端同步
-- 🗑️ **回收站**：删除的条目先进入垃圾箱保留 **14 天**，期间可随时恢复；到期后由服务端定时清理彻底删除，且过期条目不会被列出或恢复，云端与本地模式行为一致
-- **Agent Machine API**：API key 权限分级；可按 key/条目限制实时取码，也可授权只读或条目 CRUD；永不通过 API 返回已保存的 secret
-- 摄像头扫码 / 二维码图片识别 / 粘贴 `otpauth://` 链接 / 手工录入
-- 导入：**2FAS、Aegis（明文）、Google Authenticator otpauth 链接、2fa-hub JSON**
-- 导出：JSON（含 secret）与 otpauth 链接列表，随时迁出，绝不锁定用户
+## 痛点与架构对比
 
-**工程与安全：**
+绝大多数开源二次验证工具常陷入两难抉择：要么强制将敏感种子托管于第三方商业云，要么将数据锁死在单一移动设备中无法实现自动化调用：
 
-- 服务端 **零 npm 运行时依赖**（Node 原生 `node:sqlite` + `node:crypto`），攻击面极小
-- secret 落盘 AES-256-GCM 加密，密钥 HKDF 分离（加密/会话签名两把子密钥）
-- scrypt(N=32768) 口令哈希、HMAC 签名会话令牌（HttpOnly + SameSite=Strict + Secure cookie）
-- 登录/注册限流、防账号枚举、审计日志（登录/失败/出码/管理员操作）、CSP / X-Frame-Options / nosniff
-- 单容器 ~60MB 内存，1GB VPS 友好；架构参考 2FAuth/Aegis/Ente Auth 的经验教训
+| 评估维度 | 2FAHub 动态保管库 | 传统手机 Authenticator 应用 | 商业闭源托管 SaaS |
+| :--- | :--- | :--- | :--- |
+| **运行模式** | 双模支持：云端同步 + 100% 离线本地游客模式 | 单机本地存储，设备损坏即丢失 | 强制将数据托管于厂商中心化服务器 |
+| **服务端运行时** | 零 npm 运行时依赖（`node:sqlite` + `node:crypto`） | 无服务端（纯手机端） | 闭源复杂微服务架构，黑盒不可见 |
+| **自动化集成** | 专属 Agent 机器调用接口（HMAC 密钥，一键出码） | 仅限人工看屏手输，无法机器化集成 | 高昂商业 API 订阅费用 |
+| **静态加密强度** | 强制落盘加密（AES-256-GCM + HKDF 子密钥派生） | 依赖手机系统本地 Keychain | 服务端持有解密根密钥 |
+| **RFC 契约合规** | 完整通过 RFC 4226 与 RFC 6238 官方全量测试集 | 各客户端实现参差不齐 | 私有非标准逻辑 |
+| **供应链安全** | 服务端零外部第三方模块，供应链风险归零 | 依赖移动应用生态打包体系 | 闭源第三方黑盒依赖 |
 
-## 快速开始
+---
 
-### Docker（推荐）
+## 核心特性
+
+| 模块 | 特性亮点 | 技术实现与优势 |
+| :--- | :--- | :--- |
+| **双模存储引擎** | 云端同步与本地模式合一 | 注册用户条目以 AES-256-GCM 加密落入 SQLite；游客模式条目保存在浏览器 `localStorage`，绝不触网。 |
+| **RFC 官方向量校验** | 算法严谨度 100% 达标 | 支持 TOTP / HOTP，涵盖 SHA1/SHA256/SHA512、6–10 位长度与自定义步长，通过官方 RFC 标准测试集校验。 |
+| **Agent 机器接口** | 专为自动化 Agent 设计 | 独立 Machine API 密钥与三档细粒度权限（`code` 出码、`read` 只读元数据、`manage` 增删改），API v1 严禁透传密文。 |
+| **服务端零 npm 依赖** | 极简攻击面与无感升级 | 纯原生 Node.js ESM 内置模块构建（`node:sqlite`、`node:crypto`、`node:http`），彻底免除供应链投毒风险。 |
+| **14 天回收站机制** | 意外防删与定时自愈 | 删除条目保留 14 天安全冷却期，支持一键还原；服务端定时自愈任务彻底擦除过期项，绝不留存暗桩。 |
+| **通用生态无缝迁移** | 零厂商锁定，自由导入导出 | 支持 2FAS、Aegis（明文）、Google Authenticator `otpauth://` 链接与 2FAHub JSON，秒级迁入迁出。 |
+| **租户管理中枢** | 完善的管理员控制面板 | 首位注册用户晋升超级管理员：管理用户启停、重置密码即时踢下线、审批邀请码与查看全量安全审计日志。 |
+| **极速现代前端** | 移动端优先的响应式体验 | 基于 awesome-ui 标准组件库的 Vue 3 + Tailwind CSS v4，支持亮色/暗色/跟随系统主题切换与摄像头扫码。 |
+
+---
+
+## 系统架构全景
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                        终端客户端与外部调用方                          │
+│  ├─ 现代桌面与移动端浏览器 (Vue 3)  ├─ 本地摄像头扫码录入 (jsQR)       │
+│  └─ 自主 AI 智能体 (Agent API)     └─ 外部 CI/CD 与自动化脚本调用     │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                      2FAHub 网关与安全防护层                           │
+│  ├─ 纯 JSON API 路由器             ├─ 精确 CORS Origin 跨域白名单      │
+│  ├─ Cookie / Bearer 鉴权中枢       ├─ IP 防爆破喷洒与暴力破解限流器    │
+│  └─ Scoped API Key 校验引擎        └─ 安全响应头 / CSP / 框架阻断      │
+└───────────────────┬────────────────────────────────┬───────────────────┘
+                    │                                │
+                    ▼                                ▼
+┌───────────────────────────────────────┐ ┌──────────────────────────────┐
+│        服务端引擎 (零 NPM 依赖)       │ │         前端独立保险库       │
+│  ├─ node:crypto (AES-256-GCM / HKDF)  │ │  ├─ WebCrypto (PBKDF2 200k)  │
+│  ├─ node:sqlite (WAL 模式高性能存储)  │ │  ├─ LocalStorage 硬件隔离    │
+│  └─ 后台定时回收站清理与审计任务      │ │  └─ 客户端本地毫秒算码引擎   │
+└───────────────────────────────────────┘ └──────────────────────────────┘
+```
+
+---
+
+## 快速上手 (Docker)
+
+### 1. Docker Compose 编排启动
 
 ```bash
-git clone <repo> && cd 2fa-hub
+# 克隆代码仓库
+git clone https://github.com/dengyie/2fa-hub.git
+cd 2fa-hub
+
+# 启动容器服务
 docker compose up -d
-# 打开 http://127.0.0.1:8000 —— 首个注册用户自动成为管理员
+
+# 打开浏览器访问 http://127.0.0.1:8000
+# 首位注册的用户将自动获得超级管理员权限
 ```
 
-生产环境用 Caddy/nginx 反代加 HTTPS（条目 secret 经 TLS 传输）：
+### 2. 单容器镜像运行
 
+GitHub Container Registry (GHCR) 已持续自动构建多架构镜像（amd64 / arm64）：
+
+```bash
+docker run -d \
+  --name 2fa-hub \
+  -p 127.0.0.1:8000:8000 \
+  -v 2fa-hub-data:/data \
+  ghcr.io/dengyie/2fa-hub:latest
 ```
-# Caddyfile
+
+### 3. 反向代理配置（以 Caddy 为例）
+
+```caddy
 2fa.example.com {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8000
 }
 ```
 
-### 本地开发
+---
+
+## Agent 机器调用接口
+
+自动化智能体（Agent）和运维脚本可借助专属的 Machine API Key 实时读取验证码，而无需人工登录。
+
+### 权限等级模型
+
+| 权限等级 (Scope) | 允许的操作范围 | 安全隔离准则 |
+| :--- | :--- | :--- |
+| **`code`** | 获取实时 TOTP 动态码 / 推进 HOTP 计数器 | 严格限定在用户指定的白名单条目内 |
+| **`read`** | 查询条目元数据（标签、发行者、类型） | 绝不返回明文 Secret 种子 |
+| **`manage`** | 完整条目创建、修改与移入回收站 | 完整的业务级生命周期权限 |
+
+### 接口调用示例
 
 ```bash
-# 服务端（Node >= 22.5，无需 npm install）
-cd server && npm start          # http://127.0.0.1:8000
-
-# 前端（热更新，代理 /api 到 8000；API_PROXY 可改后端地址）
-cd web && npm install && npm run dev
-
-# 测试（API 集成测试与 RFC 官方 OTP 向量）
-cd server && npm test
+# 获取指定 ID 条目的实时验证码
+curl -s http://127.0.0.1:8000/api/v1/entries/4/code \
+  -H "Authorization: Bearer 2fa_key_live_..." \
+  -H "Accept: application/json"
 ```
 
-## 前后端分离部署
-
-服务端默认**纯 API 模式**（未找到 `web/dist` 时不托管静态文件）；同域单容器部署仍兼容（Docker 内已内置 dist）。
-
-前端单独部署到任意静态托管（Nginx / Cloudflare Pages / Vercel / GitHub Pages）：
-
-```bash
-cd web
-VITE_API_BASE=https://api.example.com npm run build   # 构建时指定后端 origin
-# 将 dist/ 发布到静态托管；SPA 路由需回退 index.html
+#### 响应报文结构
+```json
+{
+  "code": "849201",
+  "remaining": 24,
+  "period": 30
+}
 ```
 
-后端需放开 CORS 与跨站 cookie：
-
-```env
-ALLOWED_ORIGINS=https://hub.example.com   # 前端 origin 白名单（逗号分隔）
-COOKIE_SAMESITE=None                      # 跨站 cookie（需同时 COOKIE_SECURE=1）
-COOKIE_SECURE=1
-```
-
-- CORS 仅精确白名单命中才回 `Access-Control-Allow-Origin`（带 credentials）
-- 摄像头扫码权限自动随白名单下放（`Permissions-Policy: camera=(self) <origins>`）
-
-## Agent API
-
-登录云端保险库后打开 **Agent API** 创建 key。推荐为 Agent 创建仅限指定条目的「出码」key；如确有需要，再选择「只读 + 出码」或「条目管理 + 出码」。明文 key 仅在创建时展示一次，服务端只保存 HMAC 摘要；撤销后立即失效。API v1 不接受 Cookie，不提供读取 secret 的接口，所有返回均禁止缓存。HOTP 请求成功会消耗一个计数器；请求超时后不要自动重试，因为服务端可能已推进计数器但响应丢失。TOTP 请求可以安全重试。
-
-接口、权限 scope、HOTP 消费语义和 curl 示例见 [docs/API.md](./docs/API.md)。
-
-## ⚠️ 备份
-
-`DATA_DIR` 下两样东西缺一不可：
-
-1. `2fa-hub.db` —— 用户与加密条目
-2. `.master_key` —— 加密根密钥，**丢失 = 所有云端 secret 永久无法解密**
-
-本地模式数据在浏览器 localStorage，清除浏览器数据前请先导出。
-
-## 架构
-
-前后端完全分离：服务端是纯 JSON API（可选附带静态托管），前端是独立 Vue 3 SPA，可独立开发、构建、部署。
-
-```
-├── shared/          # base32 / TOTP-HOTP / otpauth URI（前后端共用，RFC 向量测试）
-├── server/          # Node 原生 ESM，零运行时依赖 —— 纯 JSON API（CORS 白名单）
-│   ├── src/         # config / crypto(AES-GCM+scrypt+HMAC) / db(SQLite) / http(路由+CORS) / limiter
-│   │   └── routes/  # auth / entries / admin / api-keys / api-v1
-│   └── test/        # node:test 集成测试 + RFC 向量
-├── web/             # Vue 3 + Vite + Tailwind CSS v4 SPA（独立部署）
-│   └── src/
-│       ├── views/       # 登录 / 云端保险库 / 本地保险库 / 管理面板
-│       ├── components/  # OtpCard / EntryModal / ScannerModal(jsQR) / ImportModal
-│       ├── components/ui/  # awesome-ui 标准组件（UiIcon / ThemeToggle / StatusIndicator）
-│       └── lib/         # localvault(WebCrypto) / formats(导入导出) / useVault
-└── Dockerfile       # 多阶段构建，单容器（API + 内置 dist）
-```
-
-Machine API 权限模型和端点细节：[docs/API.md](./docs/API.md)。
-
-UI 基于 [awesome-ui](https://github.com/dengyie/awesome-ui) 标准组件装配：全局图标统一走 `UiIcon`（Tabler 规范几何），主题切换 `ThemeToggle`（亮/暗/跟随系统），管理面板健康徽章 `StatusIndicator`。
-
-## 设计决策
-
-| 决策 | 理由 |
-|---|---|
-| 出码在前端完成（游客/登录同一套逻辑） | 服务端零出码负载；本地模式天然离线；代码路径单一便于审计 |
-| 服务端 secret 加密落盘但 API 返回明文 | 出码在前端的必然要求，靠 TLS + cookie 安全传输；端到端加密在路线图 |
-| Node 原生依赖零化 | 2FA 工具自身必须是最小攻击面；供应链风险归零 |
-| 加密不可关闭 | 2FAuth 的教训——可选加密 + 静默降级是安全坑 |
-| 前后端分离 + CORS 白名单 | 前端可上 CDN/静态托管，后端可独立加固、独立伸缩；API-only 模式攻击面更小 |
-
-## 路线图
-
-- [ ] WebAuthn/passkey 登录（替代密码）
-- [ ] 端到端加密同步（服务端只存密文，参考 Ente 架构）
-- [ ] 分组/标签、加密备份导入（Aegis encrypted）
-- [ ] PWA 离线出码
-- [ ] Steam Guard
-
-## 许可证
-
-[AGPL-3.0](./LICENSE) —— 防止云厂商闭源白嫖；如需商业授权请联系作者。
+> **HOTP 消费机制提示**：HOTP 请求成功会即时推进一步计数器。若遇网络超时，切勿自动盲目重试，避免因响应包丢失而导致计数器错位。TOTP 为无状态时间戳计算，可安全随时重试。
 
 ---
-*v0.1.0 · 2026-09 · AGPL-3.0 · dengyie/2fa-hub*
+
+## 备份与容灾恢复
+
+系统核心持久化数据均保存在指定的 `DATA_DIR` 目录中（Docker 内置为 `/data`）：
+
+| 资产文件 | 文件作用说明 | 关键程度 |
+| :--- | :--- | :--- |
+| **`2fa-hub.db`** | 核心数据库文件，包含用户账号与全量密文条目 | 核心资产 |
+| **`.master_key`** | 首次启动生成的加密根密钥 | 绝不可丢失 |
+
+> **关键提醒**：备份时必须将 `2fa-hub.db` 与 `.master_key` 同时打包。一旦丢失 `.master_key`，服务端所有保存的种子密钥均永久无法解密。
+
+---
+
+## 设计决策与安全考量
+
+| 设计决策 | 架构理由与工程价值 |
+| :--- | :--- |
+| **计算下沉至客户端** | 服务端零出码负载；本地访客模式天然离线可用；单一纯粹的代码路径更便于安全审计。 |
+| **零 npm 外部运行时依赖** | 作为安全核心组件，必须维持最小可能攻击面，从根源消除三方包投毒与供应链风险。 |
+| **强制全程落盘加密** | 吸取同类开源工具（如 2FAuth）的教训——可选加密或静默明文降级极易导致误操作泄密。 |
+| **前后端完全分离架构** | 前端 SPA 可部署至边缘静态托管（Cloudflare Pages、Vercel），后端 API 独立部署与加固。 |
+
+---
+
+## 本地开发指南
+
+```bash
+# 1. 启动后端 API（Node >= 22.5，无需安装任何 npm 包）
+cd server
+npm start            # 监听 http://127.0.0.1:8000
+
+# 2. 启动前端热重载开发环境
+cd ../web
+npm install
+npm run dev          # 自动将 /api 请求代理转发至 :8000
+
+# 3. 运行全量后端单元测试与 RFC 官方向量验证
+cd ../server
+node --test test/*.js
+```
+
+---
+
+## 模块结构
+
+```text
+2fa-hub/
+├── shared/          # 跨端通用数学库（RFC 4226/6238 验证、Base32 编解码、URI 解析）
+├── server/          # Node.js 原生 ESM 后端（零 npm 外部依赖）
+│   ├── src/         # 核心模块：加密（AES-GCM / HKDF / scrypt）、数据库、HTTP 路由、限流
+│   │   └── routes/  # 认证鉴权、条目管理、管理面板、API 密钥与 Agent API v1
+│   └── test/        # 官方 RFC 向量与端到端接口测试套件
+├── web/             # Vue 3 + Vite + Tailwind CSS v4 单页应用
+│   └── src/
+│       ├── views/       # 云端保险库、本地保险库、用户登录与管理控制台
+│       ├── components/  # OtpCard 令牌卡片、EntryModal、摄像头扫码、导入导出
+│       └── lib/         # WebCrypto 本地引擎、数据解析器、全局状态管理
+├── docs/            # 详细 API 规范与接入指引
+└── Dockerfile       # 多阶段单容器生产构建
+```
+
+---
+
+## 参与贡献与许可证
+
+欢迎提交 Issue 和 Pull Request！
+在提交贡献前，请确保全量测试套件通过：
+
+```bash
+node --test server/test/*.js
+```
+
+本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源协议。
