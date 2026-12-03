@@ -48,4 +48,11 @@ export const config = {
   trustProxy: process.env.TRUST_PROXY === '1',
   staticDir: process.env.STATIC_DIR || path.resolve(process.cwd(), 'web/dist'),
   bodyLimit: 1024 * 1024,
+  // 忘记密码：经 One-Mail 外部发信 API 发送重置验证码（三项齐备才启用；缺失时 fail-closed 走管理员重置）
+  // ONEMAIL_SEND_URL 形如 https://mail-api.example.com/external/api/send_mail
+  // ONEMAIL_SEND_TOKEN 为目标地址的 Address JWT（发信身份，非收信凭据）
+  // ONEMAIL_FROM 为发件地址（须与该 JWT 的地址一致）
+  onemailSendUrl: process.env.ONEMAIL_SEND_URL || '',
+  onemailSendToken: process.env.ONEMAIL_SEND_TOKEN || '',
+  onemailFrom: process.env.ONEMAIL_FROM || '',
 };

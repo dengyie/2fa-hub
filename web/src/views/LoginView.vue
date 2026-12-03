@@ -7,7 +7,16 @@ import TurnstileWidget from '../components/TurnstileWidget.vue';
 import LiquidGlass from '../components/ui/LiquidGlass.vue';
 
 const router = useRouter();
-const mode = ref('login');
+const mode = ref('login');          // login | register | forgot
+const forgotStep = ref('request');  // request | reset
+const forgotEmail = ref('');
+const forgotCode = ref('');
+const forgotPassword = ref('');
+const forgotPassword2 = ref('');
+const forgotMsg = ref('');
+const forgotError = ref('');
+const forgotBusy = ref(false);
+const mailResetEnabled = ref(true); // bootstrap 检测，未配置时引导走管理员
 const email = ref('');
 const name = ref('');
 const password = ref('');
@@ -25,6 +34,7 @@ onMounted(async () => {
     const boot = await api('/api/bootstrap');
     registerMode.value = boot.register_mode || 'open';
     registerOpen.value = boot.register_mode === 'open' || boot.register_mode === 'invite' || !boot.initialized;
+    mailResetEnabled.value = boot.mail_reset_enabled !== false; // 未检测到字段时按可用处理
     if (boot.turnstile_sitekey) {
       turnstileSiteKey.value = boot.turnstile_sitekey;
     }
@@ -76,6 +86,52 @@ async function submit() {
     }
   } finally {
     busy.value = false;
+  }
+}
+
+async function requestResetCode() {
+  forgotError.value = '';
+  forgotMsg.value = '';
+  forgotBusy.value = true;
+  try {
+    const r = await api('/api/auth/forgot-password', { method: 'POST', body: { email: forgotEmail.value.trim() } });
+    forgotMsg.value = r.message || '验证码已发送';
+    forgotStep.value = 'reset';
+  } catch (err) {
+    forgotError.value = err.message;
+  } finally {
+    forgotBusy.value = false;
+  }
+}
+
+async function submitReset() {
+  forgotError.value = '';
+  forgotMsg.value = '';
+  if (forgotPassword.value !== forgotPassword2.value) {
+    forgotError.value = '两次输入的新密码不一致';
+    return;
+  }
+  forgotBusy.value = true;
+  try {
+    await api('/api/auth/reset-password', {
+      method: 'POST',
+      body: { email: forgotEmail.value.trim(), code: forgotCode.value.trim(), next: forgotPassword.value },
+    });
+    forgotMsg.value = '';
+    // 重置成功：回到登录模式并预填邮箱
+    mode.value = 'login';
+    email.value = forgotEmail.value.trim();
+    password.value = '';
+    forgotStep.value = 'request';
+    forgotCode.value = '';
+    forgotPassword.value = '';
+    forgotPassword2.value = '';
+    forgotEmail.value = '';
+    error.value = '密码已重置，请用新密码登录';
+  } catch (err) {
+    forgotError.value = err.message;
+  } finally {
+    forgotBusy.value = false;
   }
 }
 </script>
@@ -217,7 +273,135 @@ async function submit() {
           <UiIcon v-if="busy" name="loader" size="16" class="animate-spin" />
           {{ mode === 'login' ? '安全登录' : '创建账户' }}
         </button>
+
+        <!-- 忘记密码入口（仅登录模式展示） -->
+        <button
+          v-if="mode === 'login'"
+          type="button"
+          class="w-full text-center text-xs text-zinc-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+          @click="mode = 'forgot'; forgotStep = 'request'; forgotError = ''; forgotMsg = ''"
+        >
+          忘记密码？
+        </button>
       </form>
+
+      <!-- 忘记密码：两段式（请求验证码 → 验码重置） -->
+      <div v-if="mode === 'forgot'" class="space-y-3.5">
+        <div class="flex items-center gap-2 mb-1">
+          <div class="w-8 h-8 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+            <UiIcon name="lock" size="15" />
+          </div>
+          <h2 class="text-sm font-bold text-zinc-900 dark:text-zinc-100">重置密码</h2>
+        </div>
+
+        <!-- 发信能力未配置：fail-closed 引导走管理员 -->
+        <div v-if="!mailResetEnabled" class="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed bg-zinc-100/60 dark:bg-white/5 rounded-xl p-3">
+          本实例未配置邮件发送，无法自助找回密码。请联系管理员在后台为你重置，或在本机执行容器内重置（见运维手册）。
+        </div>
+
+        <template v-else>
+          <p class="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+            输入注册邮箱获取验证码，验证码 10 分钟内有效。重置成功后其它设备将自动退出。
+          </p>
+
+          <div>
+            <label class="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">注册邮箱</label>
+            <input
+              v-model="forgotEmail"
+              type="email"
+              autocomplete="username"
+              required
+              placeholder="alice@example.com"
+              class="glass-input w-full"
+            />
+          </div>
+
+          <div v-if="forgotStep === 'reset'">
+            <label class="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">邮件验证码（6 位）</label>
+            <input
+              v-model="forgotCode"
+              type="text"
+              inputmode="numeric"
+              pattern="\d{6}"
+              maxlength="6"
+              required
+              placeholder="123456"
+              class="glass-input w-full font-mono tracking-[0.3em] text-center"
+            />
+          </div>
+
+          <template v-if="forgotStep === 'reset'">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label class="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">新密码</label>
+                <input
+                  v-model="forgotPassword"
+                  type="password"
+                  minlength="8"
+                  required
+                  autocomplete="new-password"
+                  placeholder="至少 8 位字符"
+                  class="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">确认新密码</label>
+                <input
+                  v-model="forgotPassword2"
+                  type="password"
+                  minlength="8"
+                  required
+                  autocomplete="new-password"
+                  placeholder="再输一次"
+                  class="glass-input w-full"
+                />
+              </div>
+            </div>
+          </template>
+
+          <p class="text-xs text-emerald-600 dark:text-emerald-400 font-medium px-0.5" v-if="forgotMsg">{{ forgotMsg }}</p>
+          <p class="text-xs text-red-600 dark:text-red-400 font-medium px-0.5" v-if="forgotError">{{ forgotError }}</p>
+
+          <button
+            v-if="forgotStep === 'request'"
+            type="button"
+            :disabled="forgotBusy || !forgotEmail"
+            class="glass-btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-sm disabled:opacity-50"
+            @click="requestResetCode"
+          >
+            <UiIcon v-if="forgotBusy" name="loader" size="16" class="animate-spin" />
+            发送验证码
+          </button>
+          <button
+            v-else
+            type="button"
+            :disabled="forgotBusy"
+            class="glass-btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-sm disabled:opacity-50"
+            @click="submitReset"
+          >
+            <UiIcon v-if="forgotBusy" name="loader" size="16" class="animate-spin" />
+            重置密码
+          </button>
+
+          <div class="flex items-center justify-between text-xs px-0.5">
+            <button
+              type="button"
+              class="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+              @click="mode = 'login'"
+            >
+              返回登录
+            </button>
+            <button
+              v-if="forgotStep === 'reset'"
+              type="button"
+              class="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              @click="forgotStep = 'request'; forgotMsg = ''; forgotError = ''"
+            >
+              没收到？重新发送
+            </button>
+          </div>
+        </template>
+      </div>
     </LiquidGlass>
 
     <p class="text-xs text-zinc-500 dark:text-zinc-400 text-center mt-5 leading-relaxed">

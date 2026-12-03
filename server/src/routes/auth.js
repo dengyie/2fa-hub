@@ -1,11 +1,12 @@
 // 认证路由：注册（首位用户自动管理员）/ 登录 / 登出 / 当前用户 / 改密
 import { timingSafeEqual } from 'node:crypto';
-import { db, getSetting, audit } from '../db.js';
-import { hashPassword, verifyPassword, signToken, verifyToken, sessionExpiry } from '../crypto.js';
+import { db, getSetting, audit, transaction } from '../db.js';
+import { hashPassword, verifyPassword, signToken, verifyToken, sessionExpiry, hashApiKey, verifyApiKey } from '../crypto.js';
 import { HttpError } from '../http.js';
 import { allow, reset } from '../limiter.js';
 import { config } from '../config.js';
 import { getTurnstileConfig, verifyTurnstile } from '../turnstile.js';
+import { mailSendingEnabled, sendMail } from '../onemail.js';
 
 export const COOKIE_NAME = 'otk_session';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -128,6 +129,8 @@ export function registerAuthRoutes(router) {
 
   router.post('/api/auth/change-password', authRequired, async (ctx) => {
     const { current, next } = ctx.body || {};
+    // 敏感变更限流：防持会话者无限撞 current 密码
+    if (!allow(`authchange:${ctx.user.id}`, 10, 10 * 60_000)) throw new HttpError(429, 'too many attempts, try later');
     if (!verifyPassword(String(current || ''), ctx.user.password_hash)) throw new HttpError(401, 'wrong current password');
     if (!next || String(next).length < 8) throw new HttpError(400, 'password must be at least 8 characters');
     // 改密提升 token_version：旧会话全部失效
@@ -139,21 +142,25 @@ export function registerAuthRoutes(router) {
   });
 
   router.post('/api/auth/update-profile', authRequired, async (ctx) => {
+    // 允许显式清空昵称（落空串）；仅注册时才回退邮箱前缀
     const name = String(ctx.body?.name || '').trim().slice(0, 50);
     db.prepare('UPDATE users SET name = ?, updated_at = datetime(\'now\') WHERE id = ?')
-      .run(name || ctx.user.email.split('@')[0], ctx.user.id);
+      .run(name, ctx.user.id);
     audit(ctx.user.id, 'update_profile', `name=${name}`, ctx.ip, ctx.ua);
-    ctx.json(200, { user: publicUser({ ...ctx.user, name: name || ctx.user.email.split('@')[0] }) });
+    ctx.json(200, { user: publicUser({ ...ctx.user, name }) });
   });
 
   router.post('/api/auth/change-email', authRequired, async (ctx) => {
     const { current, next } = ctx.body || {};
+    if (!allow(`authchange:${ctx.user.id}`, 10, 10 * 60_000)) throw new HttpError(429, 'too many attempts, try later');
     // 改邮箱属高敏操作：必须先验证当前密码，防会话被劫持后直接改绑
     if (!verifyPassword(String(current || ''), ctx.user.password_hash)) throw new HttpError(401, 'wrong current password');
     const email = String(next || '').trim();
     if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
     if (email.toLowerCase() === String(ctx.user.email).toLowerCase()) throw new HttpError(400, 'email unchanged');
-    if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'email already registered');
+    // email 列 UNIQUE COLLATE NOCASE（ASCII 大小写不敏感），预检必须同样 NOCASE，
+    // 否则 Alice@X.com / alice@x.com 绕过预检后在 INSERT 撞 UNIQUE 变裸 500
+    if (db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email)) throw new HttpError(409, 'email already registered');
     // 邮箱是登录标识，同样提升 token_version：其它设备旧会话全部失效，需重新登录
     db.prepare('UPDATE users SET email = ?, token_version = token_version + 1, updated_at = datetime(\'now\') WHERE id = ?')
       .run(email, ctx.user.id);
@@ -163,14 +170,76 @@ export function registerAuthRoutes(router) {
   });
 
   router.get('/api/bootstrap', async (ctx) => {
-    // 前端启动探测：注册是否开放 / 系统是否已初始化 / Cloudflare Turnstile 配置
+    // 前端启动探测：注册是否开放 / 系统是否已初始化 / Cloudflare Turnstile 配置 / 忘记密码是否可用
     const turnstileCfg = getTurnstileConfig();
     ctx.json(200, {
       initialized: userCount() > 0,
       register_mode: effectiveRegisterMode(),
       turnstile_enabled: turnstileCfg.enabled,
       turnstile_sitekey: turnstileCfg.enabled ? turnstileCfg.siteKey : null,
+      mail_reset_enabled: mailSendingEnabled(),
     });
+  });
+
+  // ── 忘记密码两段式：请求验证码 → 验码重置 ─────────────────────────────
+  // 发信能力未配置时 fail-closed：不产生假成功，前端引导走管理员重置
+  const RESET_CODE_TTL_MS = 10 * 60_000;
+
+  router.post('/api/auth/forgot-password', async (ctx) => {
+    if (!allow(`forgot:${ctx.ip}`, 5, 3600_000)) throw new HttpError(429, 'too many attempts, try later');
+    if (!mailSendingEnabled()) throw new HttpError(503, 'mail sending not configured, contact admin to reset');
+    const email = String(ctx.body?.email || '').trim();
+    if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
+    const user = db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(email);
+    const auditTarget = user?.id ?? null;
+    // 未注册邮箱与已注册返回完全一致的响应（防账号枚举）；但只给已注册地址真实发码
+    if (user) {
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      // 单码覆盖：同邮箱旧码立即作废
+      db.prepare('UPDATE password_resets SET used_at = datetime(\'now\') WHERE email = ? AND used_at IS NULL')
+        .run(user.email.toLowerCase());
+      db.prepare('INSERT INTO password_resets (email, code_hash, expires_at) VALUES (?, ?, ?)')
+        .run(user.email.toLowerCase(), hashApiKey(code), new Date(Date.now() + RESET_CODE_TTL_MS).toISOString());
+      await sendMail({
+        to: user.email,
+        subject: '2fa-hub 密码重置验证码',
+        text: `你的 2fa-hub 密码重置验证码是：${code}\n\n10 分钟内有效，单次使用。如非本人操作请忽略本邮件。`,
+      });
+    }
+    audit(auditTarget, 'forgot_password_request', `email=${email.toLowerCase()}`, ctx.ip, ctx.ua);
+    ctx.json(200, { ok: true, message: '如果该邮箱已注册，重置验证码已发送，请查收（10 分钟内有效）' });
+  });
+
+  router.post('/api/auth/reset-password', async (ctx) => {
+    if (!allow(`reset:${ctx.ip}`, 10, 3600_000)) throw new HttpError(429, 'too many attempts, try later');
+    const { email, code, next } = ctx.body || {};
+    const em = String(email || '').trim().toLowerCase();
+    const codeStr = String(code || '').trim();
+    if (!EMAIL_RE.test(em) || !/^\d{6}$/.test(codeStr)) throw new HttpError(400, 'invalid email or code');
+    if (!next || String(next).length < 8) throw new HttpError(400, 'password must be at least 8 characters');
+    // 单条最新请求行：与 forgot 的「单码覆盖」语义一致
+    const row = db.prepare(
+      'SELECT * FROM password_resets WHERE email = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1',
+    ).get(em);
+    const fail = (msg) => { audit(null, 'reset_password_fail', `email=${em}`, ctx.ip, ctx.ua); throw new HttpError(400, msg); };
+    if (!row) fail('invalid or expired code');
+    if (new Date(row.expires_at).getTime() < Date.now()) fail('invalid or expired code');
+    if (row.attempts >= 5) fail('too many attempts, request a new code');
+    if (!verifyApiKey(codeStr, row.code_hash)) {
+      db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+      fail('invalid or expired code');
+    }
+    const user = db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(em);
+    if (!user || !user.is_active) fail('invalid or expired code');
+    // 原子消费验证码并改密 + 提升版本号踢掉全部旧会话（含可能的会话劫持者）
+    transaction(() => {
+      const consumed = db.prepare('UPDATE password_resets SET used_at = datetime(\'now\') WHERE id = ? AND used_at IS NULL').run(row.id);
+      if (consumed.changes !== 1) fail('invalid or expired code');
+      db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = datetime(\'now\') WHERE id = ?')
+        .run(hashPassword(next), user.id);
+    });
+    audit(user.id, 'reset_password', `email=${em}`, ctx.ip, ctx.ua);
+    ctx.json(200, { ok: true });
   });
 }
 

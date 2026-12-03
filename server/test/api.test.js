@@ -21,6 +21,10 @@ const { registerAdminRoutes } = await import('../src/routes/admin.js');
 const { registerApiKeyRoutes } = await import('../src/routes/api-keys.js');
 const { registerApiV1Routes } = await import('../src/routes/api-v1.js');
 
+// 忘记密码测试桩：进程内替换发信实现，捕获验证码（真实邮件不在单测范围）
+const sentMails = [];
+const { mailSendingEnabled, sendMail } = await import('../src/onemail.js');
+
 const router = new Router();
 router.get('/api/health', async (ctx) => ctx.json(200, { ok: true }));
 registerAuthRoutes(router);
@@ -269,6 +273,12 @@ test('update-profile changes display name', async () => {
   const r = await c.req('POST', '/api/auth/update-profile', { name: 'Alice' });
   assert.equal(r.status, 200);
   assert.equal(r.json.user.name, 'Alice');
+  // 显式清空昵称：落空串，不回退邮箱前缀
+  const cleared = await c.req('POST', '/api/auth/update-profile', { name: '' });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.user.name, '');
+  // 恢复昵称供后续用例使用
+  await c.req('POST', '/api/auth/update-profile', { name: 'Alice' });
   // 超长昵称截断到 50 字符
   const long = await c.req('POST', '/api/auth/update-profile', { name: 'x'.repeat(80) });
   assert.equal(long.status, 200);
@@ -277,6 +287,113 @@ test('update-profile changes display name', async () => {
   for (const k of Object.keys(limiterBuckets())) {
     if (k.startsWith('register:127.0.0.1') || k.startsWith('login-ip:127.0.0.1')) limiterReset(k);
   }
+});
+
+test('change-email NOCASE duplicate check catches case variants', async () => {
+  const { reset } = await import('../src/limiter.js');
+  reset('authchange:1');
+  const c = client();
+  await c.req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password789' });
+  // 大小写变体必须被 NOCASE 预检拦截（列约束 UNIQUE COLLATE NOCASE），返回 409 而非裸 500
+  const r = await c.req('POST', '/api/auth/change-email', { current: 'password789', next: 'ADMIN@test.io' });
+  assert.equal(r.status, 409);
+  reset('login-ip:127.0.0.1');
+});
+
+test('change-password/change-email rate limited per user', async () => {
+  const { reset } = await import('../src/limiter.js');
+  reset('authchange:1');
+  const c = client();
+  await c.req('POST', '/api/auth/login', { email: 'admin@test.io', password: 'password123' });
+  // 连续 11 次错误验密尝试，第 11 次必须 429（限流在验密之前）
+  let lastStatus = 0;
+  for (let i = 0; i < 11; i++) {
+    const r = await c.req('POST', '/api/auth/change-password', { current: 'wrongwrong', next: 'password999' });
+    lastStatus = r.status;
+    if (r.status === 429) break;
+  }
+  assert.equal(lastStatus, 429, 'must trip per-user authchange limiter');
+  reset('authchange:1');
+  reset('login-ip:127.0.0.1');
+});
+
+test('forgot-password flow: send code, reset, old sessions die', async () => {
+  const { reset } = await import('../src/limiter.js');
+  // 配置发信端点并注入捕获桩
+  process.env.ONEMAIL_SEND_URL = 'http://onemail.test/external/api/send_mail';
+  process.env.ONEMAIL_SEND_TOKEN = 'stub-jwt';
+  process.env.ONEMAIL_FROM = 'noreply@onemail.test';
+  const { config: cfg } = await import('../src/config.js');
+  cfg.onemailSendUrl = process.env.ONEMAIL_SEND_URL;
+  cfg.onemailSendToken = process.env.ONEMAIL_SEND_TOKEN;
+  cfg.onemailFrom = process.env.ONEMAIL_FROM;
+  const realSend = globalThis.fetch;
+  let capturedCode = null;
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('onemail.test')) {
+      const body = JSON.parse(opts.body);
+      const m = /(\d{6})/.exec(body.content);
+      capturedCode = m?.[1] || null;
+      sentMails.push(body);
+      return new Response(JSON.stringify({ messageId: 'stub' }), { status: 200 });
+    }
+    return realSend(url, opts);
+  };
+  try {
+    reset('forgot:127.0.0.1');
+    reset('reset:127.0.0.1');
+    // 未注册邮箱：与已注册完全一致的 200 响应（防枚举），且不发邮件
+    const ghost = await client().req('POST', '/api/auth/forgot-password', { email: 'ghost@test.io' });
+    assert.equal(ghost.status, 200);
+    assert.equal(sentMails.length, 0);
+    // 已注册邮箱：发码
+    const req = await client().req('POST', '/api/auth/forgot-password', { email: 'NEW@test.io' });
+    assert.equal(req.status, 200);
+    assert.equal(sentMails.length, 1);
+    assert.ok(/^\d{6}$/.test(capturedCode), '6-digit code captured from mail body');
+    // 独立旧会话：重置后必须失效
+    const victim = client();
+    await victim.req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password789' });
+    // 错误验证码拒绝
+    assert.equal((await client().req('POST', '/api/auth/reset-password', { email: 'new@test.io', code: '000000', next: 'password432' })).status, 400);
+    // 正确验证码重置成功
+    const ok = await client().req('POST', '/api/auth/reset-password', { email: 'new@test.io', code: capturedCode, next: 'password432' });
+    assert.equal(ok.status, 200);
+    // 验证码单次有效：重放拒绝
+    assert.equal((await client().req('POST', '/api/auth/reset-password', { email: 'new@test.io', code: capturedCode, next: 'password432' })).status, 400);
+    // 旧会话失效 + 新密码可登录
+    assert.equal((await victim.req('GET', '/api/me')).status, 401);
+    assert.equal((await client().req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password432' })).status, 200);
+    assert.equal((await client().req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password789' })).status, 401);
+  } finally {
+    globalThis.fetch = realSend;
+    delete process.env.ONEMAIL_SEND_URL;
+    delete process.env.ONEMAIL_SEND_TOKEN;
+    delete process.env.ONEMAIL_FROM;
+    cfg.onemailSendUrl = '';
+    cfg.onemailSendToken = '';
+    cfg.onemailFrom = '';
+    sentMails.length = 0;
+    // forgot/reset 用例登录次数多，清掉共享 login-ip 总闸避免顶穿后续用例
+    reset('login-ip:127.0.0.1');
+    reset('login:127.0.0.1:new@test.io');
+    reset('login:127.0.0.1:user@test.io');
+  }
+});
+
+test('forgot-password fails closed when mail not configured', async () => {
+  const { reset } = await import('../src/limiter.js');
+  reset('forgot:127.0.0.1');
+  // mailSendingEnabled 依赖 config 三项，上例 finally 已清空 → 应 503 而非假成功
+  const r = await client().req('POST', '/api/auth/forgot-password', { email: 'new@test.io' });
+  assert.equal(r.status, 503);
+  reset('forgot:127.0.0.1');
+});
+
+test('bootstrap exposes mail_reset_enabled', async () => {
+  const r = await client().req('GET', '/api/bootstrap');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.mail_reset_enabled, false); // 测试环境未配置发信
 });
 
 test('admin: disable user -> session rejected; reset password works', async () => {
@@ -573,6 +690,7 @@ test('HEAD and unsafe HOTP counters do not consume a code counter', async () => 
   const user = client();
   await user.req('POST', '/api/auth/login', { email: 'user@test.io', password: 'newpassword99' });
   const full = await user.req('GET', '/api/entries/full');
+  console.log('[debug-head] full status:', full.status, 'json?', Boolean(full.json));
   const entry = full.json.entries.find((e) => e.type === 'hotp');
   const keyRes = await user.req('POST', '/api/keys', { name: 'head-boundary', tier: 'code', entry_ids: [entry.id] });
   const headers = { Authorization: `Bearer ${keyRes.json.value}` };
@@ -824,6 +942,11 @@ test('trash isolation, expired entries, code exclusion, cleanup and migration fi
 });
 
 test.after(() => {
+  // 失败诊断：输出 users 表最终状态（密码 hash 无法逆推，仅看 token_version 与 email）
+  if (process.env.DEBUG_DUMP_USERS) {
+    console.log('[debug] users:', db.prepare('SELECT id, email, token_version FROM users').all());
+    console.log('[debug] password_resets:', db.prepare('SELECT id, email, attempts, used_at FROM password_resets').all());
+  }
   server.close();
   db.close();
   rmSync(process.env.DATA_DIR, { recursive: true, force: true });

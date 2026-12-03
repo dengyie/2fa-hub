@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS password_resets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  email       TEXT NOT NULL,             -- 请求时的小写邮箱（不外键：未注册邮箱也记录，防枚举语义一致）
+  code_hash   TEXT NOT NULL,             -- scrypt(code) 哈希，绝不存明文
+  expires_at  TEXT NOT NULL,             -- UTC ISO；过期即失效
+  used_at     TEXT,                      -- 非空 = 已消费（单次有效）
+  attempts    INTEGER NOT NULL DEFAULT 0,-- 验码失败次数（>=5 锁死）
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email, created_at DESC);
 `);
 
 // 回收站清理间隔只是节流：保留期截止判断始终按 deleted_at 精确到时刻，不依赖本间隔——
