@@ -8,6 +8,9 @@ import LiquidGlass from '../components/ui/LiquidGlass.vue';
 
 const users = ref([]);
 const auditRows = ref([]);
+const auditAction = ref('');        // action 前缀过滤（如 login_fail / hotp_counter）
+const auditNextBeforeId = ref(null); // 游标分页：非 null 表示还有更早记录
+const auditLoading = ref(false);
 const health = ref('connecting');   // online | offline
 const healthPing = ref(undefined);
 const registerMode = ref('open');
@@ -34,12 +37,25 @@ async function pingHealth() {
 }
 
 async function reload() {
-  const [u, a] = await Promise.all([
+  const [u] = await Promise.all([
     api('/api/admin/users'),
-    api('/api/admin/audit?limit=200'),
+    loadAudit(false),
   ]);
   users.value = u.users;
-  auditRows.value = a.audit;
+}
+
+async function loadAudit(append) {
+  auditLoading.value = true;
+  try {
+    const params = new URLSearchParams({ limit: '200' });
+    if (auditAction.value.trim()) params.set('action', auditAction.value.trim());
+    if (append && auditNextBeforeId.value) params.set('before_id', String(auditNextBeforeId.value));
+    const a = await api(`/api/admin/audit?${params}`);
+    auditRows.value = append ? auditRows.value.concat(a.audit) : a.audit;
+    auditNextBeforeId.value = a.next_before_id;
+  } finally {
+    auditLoading.value = false;
+  }
 }
 
 async function loadSettings() {
@@ -237,6 +253,20 @@ const tabBtn = (t) => [
     :interactive="false"
     className="overflow-x-auto p-0 border border-white/60 dark:border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.06),inset_0_1px_1px_rgba(255,255,255,0.8)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.15)]"
   >
+    <div class="flex items-center gap-2 px-4 py-3 border-b border-white/40 dark:border-white/10 bg-white/20 dark:bg-white/2">
+      <input
+        v-model="auditAction"
+        placeholder="按动作过滤，如 login_fail"
+        class="flex-1 min-w-0 rounded-xl border border-white/60 dark:border-white/10 bg-white/60 dark:bg-white/5 px-3 py-1.5 text-xs text-zinc-700 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+        @keyup.enter="loadAudit(false)"
+      />
+      <button
+        type="button"
+        :disabled="auditLoading"
+        class="rounded-xl bg-blue-600 text-white px-3 py-1.5 text-xs font-medium disabled:opacity-50 hover:bg-blue-500 transition-colors"
+        @click="loadAudit(false)"
+      >筛选</button>
+    </div>
     <table class="w-full text-xs sm:text-[13px]">
       <thead>
         <tr class="text-left text-zinc-500 dark:text-zinc-400 border-b border-white/40 dark:border-white/10 bg-white/30 dark:bg-white/5">
@@ -259,6 +289,14 @@ const tabBtn = (t) => [
         </tr>
       </tbody>
     </table>
+    <div v-if="auditNextBeforeId" class="px-4 py-3 border-t border-white/40 dark:border-white/10 text-center">
+      <button
+        type="button"
+        :disabled="auditLoading"
+        class="rounded-xl border border-white/60 dark:border-white/10 bg-white/50 dark:bg-white/10 px-4 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 disabled:opacity-50 hover:bg-white/70 dark:hover:bg-white/15 transition-colors"
+        @click="loadAudit(true)"
+      >{{ auditLoading ? '加载中…' : '加载更早记录' }}</button>
+    </div>
   </LiquidGlass>
 
   <!-- 系统设置面板 -->

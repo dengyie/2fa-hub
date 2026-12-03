@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import { Router, createAppServer } from './http.js';
-import { registerAuthRoutes } from './routes/auth.js';
+import { registerAuthRoutes, bootstrapInfo } from './routes/auth.js';
 import { registerEntryRoutes } from './routes/entries.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerApiKeyRoutes } from './routes/api-keys.js';
@@ -12,7 +12,13 @@ scheduleTrashCleanup();
 schedulePasswordResetsCleanup();
 
 const router = new Router();
-router.get('/api/health', async (ctx) => ctx.json(200, { ok: true }));
+// 健康探针带运维面状态（无敏感字段）：ok/uptime 供存活探测，register_mode/mail_reset_enabled
+// 供部署校验（免登后查 bootstrap 也能拿，但探针一把请求更省）
+router.get('/api/health', async (ctx) => ctx.json(200, {
+  ok: true,
+  uptime_s: Math.floor(process.uptime()),
+  ...bootstrapInfo(),
+}));
 registerAuthRoutes(router);
 registerEntryRoutes(router);
 registerAdminRoutes(router);

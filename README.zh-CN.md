@@ -121,6 +121,28 @@ docker run -d \
 }
 ```
 
+### 4. 环境变量参考
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | `8000` | 监听端口 |
+| `HOST` | `127.0.0.1` | 监听地址；确需对外监听必须显式 `HOST=0.0.0.0` |
+| `DATA_DIR` | `./data` | 数据目录（SQLite 库 + `.master_key`） |
+| `MASTER_KEY` | 自动生成落盘 | 64 位 hex 根密钥；**丢失即无法解密已存 secret，必须备份** |
+| `TOKEN_TTL_DAYS` | `14` | 会话有效期（天） |
+| `REGISTER_MODE` | `open` | 注册模式：`open` / `closed`（仅管理员建号）/ `invite` |
+| `INVITE_CODE` | 空 | `invite` 模式下的邀请码（未配置时视为关闭注册） |
+| `CF_TURNSTILE_ENABLED` | 关 | 置 `1`/`true` 启用 Turnstile 人机验证 |
+| `CF_TURNSTILE_SITEKEY` / `CF_TURNSTILE_SECRET_KEY` | 空 | Turnstile 凭据（亦可经管理后台设置） |
+| `COOKIE_SECURE` | `1` | 置 `0` 关闭 Secure Cookie（仅本地 HTTP 调试用） |
+| `COOKIE_SAMESITE` | `Strict` | 前后端分离跨站部署时改 `None`（需 Secure=1） |
+| `ALLOWED_ORIGINS` | 空 | 分离部署时允许的前端来源（逗号分隔精确 origin） |
+| `TRUST_PROXY` | `0` | 位于可信反代之后置 `1`（客户端 IP 取 XFF，否则限流可被伪造头绕过） |
+| `STATIC_DIR` | `web/dist` | 前端静态资源目录 |
+| `ONEMAIL_SEND_URL` | 空 | 忘记密码发信：One-Mail 外部发信 API 地址（三项齐备才启用） |
+| `ONEMAIL_SEND_TOKEN` | 空 | 发信地址的 Address JWT（发信身份） |
+| `ONEMAIL_FROM` | 空 | 发件地址（须与 JWT 地址一致）；缺失时 fail-closed 走管理员重置 |
+
 ---
 
 ## Agent 机器调用接口

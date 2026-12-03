@@ -121,6 +121,28 @@ docker run -d \
 }
 ```
 
+### 4. Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `8000` | Listen port |
+| `HOST` | `127.0.0.1` | Bind address; set `HOST=0.0.0.0` explicitly for external exposure |
+| `DATA_DIR` | `./data` | Data directory (SQLite DB + `.master_key`) |
+| `MASTER_KEY` | auto-generated | 64-char hex root key; **losing it makes stored secrets undecryptable — back it up** |
+| `TOKEN_TTL_DAYS` | `14` | Session lifetime (days) |
+| `REGISTER_MODE` | `open` | `open` / `closed` (admin-created accounts only) / `invite` |
+| `INVITE_CODE` | empty | Invite code for `invite` mode (unset = registration closed) |
+| `CF_TURNSTILE_ENABLED` | off | Set `1`/`true` to enable Turnstile human verification |
+| `CF_TURNSTILE_SITEKEY` / `CF_TURNSTILE_SECRET_KEY` | empty | Turnstile credentials (also configurable in admin panel) |
+| `COOKIE_SECURE` | `1` | Set `0` to disable Secure cookies (local plain-HTTP testing only) |
+| `COOKIE_SAMESITE` | `Strict` | Use `None` for split cross-site deployments (requires Secure=1) |
+| `ALLOWED_ORIGINS` | empty | Allowed frontend origins for split deployments (comma-separated) |
+| `TRUST_PROXY` | `0` | Set `1` behind a trusted reverse proxy (client IP from XFF; otherwise rate limiting can be bypassed with forged headers) |
+| `STATIC_DIR` | `web/dist` | Frontend static assets directory |
+| `ONEMAIL_SEND_URL` | empty | Forgot-password mail: One-Mail external send API (all three required) |
+| `ONEMAIL_SEND_TOKEN` | empty | Address JWT of the sender (send identity) |
+| `ONEMAIL_FROM` | empty | Sender address (must match the JWT); missing = fail-closed to admin reset |
+
 ---
 
 ## Agent Machine API

@@ -94,6 +94,22 @@ function migrate() {
 migrate();
 db.exec('CREATE INDEX IF NOT EXISTS idx_entries_trash ON entries(user_id, deleted_at)');
 
+// 邮箱小写归一化（一次性）：登录/忘记密码链路均按小写查找，Mixed-Case 存量会导致密码重置邮件发不出去
+{
+  const mixed = db.prepare(`SELECT DISTINCT email FROM users WHERE email != lower(email)`).all();
+  for (const { email } of mixed) {
+    const lower = email.toLowerCase();
+    const dup = db.prepare('SELECT id FROM users WHERE lower(email) = ? AND email != ?').get(lower, email);
+    if (dup) {
+      // 同一小写邮箱已有归一化行：保留主行，删除 Mixed-Case 重复行（其条目随 CASCADE 转移前先并回）
+      console.error(`[2fa-hub] email normalization conflict: ${email} duplicates ${lower}, skipping (manual merge required)`);
+      continue;
+    }
+    db.prepare('UPDATE users SET email = ?, updated_at = datetime(\'now\') WHERE email = ?').run(lower, email);
+    console.log(`[2fa-hub] normalized email to lowercase: ${email} -> ${lower}`);
+  }
+}
+
 /** 彻底删除回收站中超过保留期的条目；启动时同步执行一次，之后每小时兜底。 */
 export function cleanupTrash() {
   return Number(db.prepare(

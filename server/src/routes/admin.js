@@ -114,10 +114,19 @@ export function registerAdminRoutes(router) {
 
   router.get('/api/admin/audit', adminRequired, async (ctx) => {
     const limit = Math.min(500, Math.max(1, Number(ctx.query.get('limit')) || 100));
+    // 游标分页（before_id=上一页最小 id）+ action 前缀过滤：审计表 90 天滚动保留，
+    // 高频出码类事件会淹没早期记录，无过滤时只能翻到最新一页
+    const beforeId = Number(ctx.query.get('before_id')) || 0;
+    const action = String(ctx.query.get('action') || '').trim();
+    const conds = [];
+    const params = [];
+    if (beforeId > 0) { conds.push('a.id < ?'); params.push(beforeId); }
+    if (action) { conds.push('a.action LIKE ?'); params.push(`${action}%`); }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const rows = db.prepare(
       `SELECT a.*, u.email AS user_email FROM audit a LEFT JOIN users u ON u.id = a.user_id
-       ORDER BY a.id DESC LIMIT ?`,
-    ).all(limit);
-    ctx.json(200, { audit: rows });
+       ${where} ORDER BY a.id DESC LIMIT ?`,
+    ).all(...params, limit);
+    ctx.json(200, { audit: rows, next_before_id: rows.length === limit ? rows[rows.length - 1].id : null });
   });
 }

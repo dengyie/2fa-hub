@@ -47,9 +47,22 @@ function effectiveRegisterMode() {
   return getSetting('register_mode', config.registerMode);
 }
 
+/** 启动探测公共字段（无敏感信息）：bootstrap 与 /api/health 共用 */
+export function bootstrapInfo() {
+  const turnstileCfg = getTurnstileConfig();
+  return {
+    initialized: userCount() > 0,
+    register_mode: effectiveRegisterMode(),
+    turnstile_enabled: turnstileCfg.enabled,
+    turnstile_sitekey: turnstileCfg.enabled ? turnstileCfg.siteKey : null,
+    mail_reset_enabled: mailSendingEnabled(),
+  };
+}
+
 export function registerAuthRoutes(router) {
   router.post('/api/auth/register', async (ctx) => {
-    const email = String(ctx.body?.email || '').trim();
+    // 邮箱统一小写入库：登录/重置链路均按小写查找，注册不归一会造成 Mixed-Case 无法找回密码
+    const email = String(ctx.body?.email || '').trim().toLowerCase();
     const { name, password } = ctx.body || {};
     if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
     if (!password || String(password).length < 8) throw new HttpError(400, 'password must be at least 8 characters');
@@ -155,9 +168,9 @@ export function registerAuthRoutes(router) {
     if (!allow(`authchange:${ctx.user.id}`, 10, 10 * 60_000)) throw new HttpError(429, 'too many attempts, try later');
     // 改邮箱属高敏操作：必须先验证当前密码，防会话被劫持后直接改绑
     if (!verifyPassword(String(current || ''), ctx.user.password_hash)) throw new HttpError(401, 'wrong current password');
-    const email = String(next || '').trim();
+    const email = String(next || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
-    if (email.toLowerCase() === String(ctx.user.email).toLowerCase()) throw new HttpError(400, 'email unchanged');
+    if (email === String(ctx.user.email).toLowerCase()) throw new HttpError(400, 'email unchanged');
     // email 列 UNIQUE COLLATE NOCASE（ASCII 大小写不敏感），预检必须同样 NOCASE，
     // 否则 Alice@X.com / alice@x.com 绕过预检后在 INSERT 撞 UNIQUE 变裸 500
     if (db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email)) throw new HttpError(409, 'email already registered');
@@ -171,14 +184,7 @@ export function registerAuthRoutes(router) {
 
   router.get('/api/bootstrap', async (ctx) => {
     // 前端启动探测：注册是否开放 / 系统是否已初始化 / Cloudflare Turnstile 配置 / 忘记密码是否可用
-    const turnstileCfg = getTurnstileConfig();
-    ctx.json(200, {
-      initialized: userCount() > 0,
-      register_mode: effectiveRegisterMode(),
-      turnstile_enabled: turnstileCfg.enabled,
-      turnstile_sitekey: turnstileCfg.enabled ? turnstileCfg.siteKey : null,
-      mail_reset_enabled: mailSendingEnabled(),
-    });
+    ctx.json(200, bootstrapInfo());
   });
 
   // ── 忘记密码两段式：请求验证码 → 验码重置 ─────────────────────────────

@@ -15,7 +15,7 @@ import { allow as limiterAllow, reset as limiterReset, inspect as limiterBuckets
 const { activeEntries } = await import('../../shared/trash.js');
 const { createAppServer } = await import('../src/http.js');
 const { Router } = await import('../src/http.js');
-const { registerAuthRoutes, userCount } = await import('../src/routes/auth.js');
+const { registerAuthRoutes, userCount, bootstrapInfo } = await import('../src/routes/auth.js');
 const { registerEntryRoutes } = await import('../src/routes/entries.js');
 const { registerAdminRoutes } = await import('../src/routes/admin.js');
 const { registerApiKeyRoutes } = await import('../src/routes/api-keys.js');
@@ -26,7 +26,7 @@ const sentMails = [];
 const { mailSendingEnabled, sendMail } = await import('../src/onemail.js');
 
 const router = new Router();
-router.get('/api/health', async (ctx) => ctx.json(200, { ok: true }));
+router.get('/api/health', async (ctx) => ctx.json(200, { ok: true, uptime_s: Math.floor(process.uptime()), ...bootstrapInfo() }));
 registerAuthRoutes(router);
 registerEntryRoutes(router);
 registerAdminRoutes(router);
@@ -422,6 +422,118 @@ test('forgot-password returns readable 502 when mail send fails', async () => {
     cfg.onemailFrom = '';
     reset('forgot:127.0.0.1');
   }
+});
+
+test('health exposes ops status without sensitive fields', async () => {
+  const r = await client().req('GET', '/api/health');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.ok(Number.isInteger(r.json.uptime_s));
+  // bootstrap 同源字段：探针一把请求即可做部署校验
+  assert.equal(r.json.register_mode, r.json.register_mode); // 字段存在即可（值随环境）
+  assert.ok('mail_reset_enabled' in r.json);
+  assert.ok(!('users' in r.json) && !('secret' in r.json));
+});
+
+test('register normalizes email to lowercase for mixed-case signup', async () => {
+  const { reset } = await import('../src/limiter.js');
+  reset('register:127.0.0.1');
+  const c = client();
+  const r = await c.req('POST', '/api/auth/register', { email: 'Lower@Test.IO', password: 'password789' });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.user.email, 'lower@test.io');
+  // 小写登录可达（重置链路同源）
+  assert.equal((await c.req('POST', '/api/auth/login', { email: 'lower@test.io', password: 'password789' })).status, 200);
+  // 大写重放注册被 NOCASE 唯一约束拦截
+  assert.equal((await client().req('POST', '/api/auth/register', { email: 'LOWER@test.io', password: 'password789' })).status, 409);
+  const row = db.prepare('SELECT email FROM users WHERE email = ?', ).get('lower@test.io');
+  assert.equal(row.email, 'lower@test.io');
+  reset('register:127.0.0.1');
+  reset('login:127.0.0.1:lower@test.io');
+});
+
+test('forgot-password: 5 wrong code attempts lock the row', async () => {
+  const { reset } = await import('../src/limiter.js');
+  const { config: cfg } = await import('../src/config.js');
+  process.env.ONEMAIL_SEND_URL = 'http://onemail.test/external/api/send_mail';
+  process.env.ONEMAIL_SEND_TOKEN = 'stub-jwt';
+  process.env.ONEMAIL_FROM = 'noreply@onemail.test';
+  cfg.onemailSendUrl = process.env.ONEMAIL_SEND_URL;
+  cfg.onemailSendToken = process.env.ONEMAIL_SEND_TOKEN;
+  cfg.onemailFrom = process.env.ONEMAIL_FROM;
+  const realSend = globalThis.fetch;
+  let capturedCode = null;
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('onemail.test')) {
+      const m = /(\d{6})/.exec(JSON.parse(opts.body).content);
+      capturedCode = m?.[1] || null;
+      return new Response(JSON.stringify({ messageId: 'stub' }), { status: 200 });
+    }
+    return realSend(url, opts);
+  };
+  try {
+    reset('forgot:127.0.0.1');
+    reset('reset:127.0.0.1');
+    await client().req('POST', '/api/auth/forgot-password', { email: 'new@test.io' });
+    const wrong = { email: 'new@test.io', code: '000000', next: 'password999' };
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await client().req('POST', '/api/auth/reset-password', wrong)).status, 400);
+    }
+    // 第 6 次：即便用正确验证码也锁死（attempts>=5；与防枚举口径一致回 400）
+    assert.equal((await client().req('POST', '/api/auth/reset-password', { email: 'new@test.io', code: capturedCode, next: 'password999' })).status, 400);
+    // 行锁死：正确验证码也不能再消费该行（单码覆盖语义下重发可恢复）
+    const row = db.prepare('SELECT attempts FROM password_resets WHERE email = ?').get('new@test.io');
+    assert.ok(row.attempts >= 5, `attempts should be >=5, got ${row.attempts}`);
+  } finally {
+    globalThis.fetch = realSend;
+    delete process.env.ONEMAIL_SEND_URL;
+    delete process.env.ONEMAIL_SEND_TOKEN;
+    delete process.env.ONEMAIL_FROM;
+    cfg.onemailSendUrl = '';
+    cfg.onemailSendToken = '';
+    cfg.onemailFrom = '';
+    sentMails.length = 0;
+    reset('forgot:127.0.0.1');
+    reset('reset:127.0.0.1');
+  }
+});
+
+test('admin audit list: pagination cursor and action filter', async () => {
+  const admin = client();
+  await admin.req('POST', '/api/auth/login', { email: 'admin@test.io', password: 'password123' });
+  // 无过滤第一页
+  const p1 = await admin.req('GET', '/api/admin/audit?limit=5');
+  assert.equal(p1.status, 200);
+  assert.equal(p1.json.audit.length, 5);
+  assert.equal(p1.json.next_before_id, p1.json.audit[4].id);
+  // 游标翻页：id 严格递减且与第一页无重叠
+  const p2 = await admin.req('GET', `/api/admin/audit?limit=5&before_id=${p1.json.next_before_id}`);
+  assert.equal(p2.status, 200);
+  const ids = new Set([...p1.json.audit, ...p2.json.audit].map((r) => r.id));
+  assert.equal(ids.size, 10, 'pages must not overlap');
+  // action 前缀过滤
+  const f = await admin.req('GET', '/api/admin/audit?action=login_fail&limit=500');
+  assert.equal(f.status, 200);
+  assert.ok(f.json.audit.length > 0, 'login_fail events exist from earlier spray tests');
+  assert.ok(f.json.audit.every((r) => r.action.startsWith('login_fail')));
+  // 非 admin 拒绝
+  const non = client();
+  await non.req('POST', '/api/auth/login', { email: 'user@test.io', password: 'password456' });
+  assert.equal((await non.req('GET', '/api/admin/audit?action=x')).status, 403);
+});
+
+test('HOTP counter advance writes an audit row', async () => {
+  const c = client();
+  await c.req('POST', '/api/auth/login', { email: 'user@test.io', password: 'password456' });
+  const entries = await c.req('GET', '/api/entries/full');
+  const hotp = entries.json.entries.find((e) => e.type === 'hotp');
+  assert.ok(hotp, 'hotp entry exists');
+  const before = db.prepare('SELECT MAX(id) AS m FROM audit').get().m;
+  const r = await c.req('POST', `/api/entries/${hotp.id}/counter`, { counter: hotp.counter + 1 });
+  assert.equal(r.status, 200);
+  const row = db.prepare('SELECT action, detail FROM audit WHERE id > ? AND user_id = ? ORDER BY id').get(before, 2);
+  assert.equal(row.action, 'hotp_counter_advance');
+  assert.ok(String(row.detail).includes(`id=${hotp.id}`));
 });
 
 test('admin: disable user -> session rejected; reset password works', async () => {

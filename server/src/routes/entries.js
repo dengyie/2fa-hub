@@ -265,6 +265,8 @@ export function registerEntryRoutes(router) {
     const e = getActiveEntry(ctx);
     const next = Math.max(Number(ctx.body?.counter) || 0, e.counter + 1);
     db.prepare('UPDATE entries SET counter = ?, updated_at = datetime(\'now\') WHERE id = ?').run(next, e.id);
+    // HOTP 出码=counter 消费，属安全相关事件（旧 counter 重放窗口排查依赖此审计）
+    audit(ctx.user.id, 'hotp_counter_advance', `id=${e.id} ${e.counter}->${next}`, ctx.ip, ctx.ua);
     ctx.json(200, { counter: next });
   });
 }
