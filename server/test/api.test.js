@@ -396,6 +396,34 @@ test('bootstrap exposes mail_reset_enabled', async () => {
   assert.equal(r.json.mail_reset_enabled, false); // 测试环境未配置发信
 });
 
+test('forgot-password returns readable 502 when mail send fails', async () => {
+  const { reset } = await import('../src/limiter.js');
+  const { config: cfg } = await import('../src/config.js');
+  const realSend = globalThis.fetch;
+  // 配置齐备但发信网络失败 → 502 可读文案（而非透传底层 fetch 错误信息）
+  cfg.onemailSendUrl = 'http://onemail.test/external/api/send_mail';
+  cfg.onemailSendToken = 'stub-jwt';
+  cfg.onemailFrom = 'noreply@onemail.test';
+  globalThis.fetch = async (url, opts = {}) => {
+    // 只拦截发信域，其余（含 client() 自身的本地请求）放行
+    if (String(url).includes('onemail.test')) return new Response('upstream down', { status: 503 });
+    return realSend(url, opts);
+  };
+  try {
+    reset('forgot:127.0.0.1');
+    const r = await client().req('POST', '/api/auth/forgot-password', { email: 'new@test.io' });
+    assert.equal(r.status, 502);
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, '邮件发送暂时不可用，请稍后重试');
+  } finally {
+    globalThis.fetch = realSend;
+    cfg.onemailSendUrl = '';
+    cfg.onemailSendToken = '';
+    cfg.onemailFrom = '';
+    reset('forgot:127.0.0.1');
+  }
+});
+
 test('admin: disable user -> session rejected; reset password works', async () => {
   const admin = client();
   await admin.req('POST', '/api/auth/login', { email: 'admin@test.io', password: 'password123' });

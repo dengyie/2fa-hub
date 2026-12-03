@@ -119,6 +119,19 @@ export function scheduleAuditCleanup() {
   timer.unref(); // 不阻止进程退出
 }
 
+// 密码重置码保留期：过期（或已消费）1 天后清除——验证码本身 10 分钟失效，留 1 天仅供排障审计
+export function cleanupPasswordResets() {
+  return Number(db.prepare(
+    `DELETE FROM password_resets WHERE expires_at < datetime('now', '-1 day')`,
+  ).run().changes);
+}
+
+export function schedulePasswordResetsCleanup() {
+  cleanupPasswordResets();
+  const timer = setInterval(cleanupPasswordResets, 24 * 3600_000);
+  timer.unref(); // 不阻止进程退出
+}
+
 export function getSetting(key, fallback = null) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : fallback;

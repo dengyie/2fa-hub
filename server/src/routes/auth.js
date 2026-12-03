@@ -1,5 +1,5 @@
 // 认证路由：注册（首位用户自动管理员）/ 登录 / 登出 / 当前用户 / 改密
-import { timingSafeEqual } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import { db, getSetting, audit, transaction } from '../db.js';
 import { hashPassword, verifyPassword, signToken, verifyToken, sessionExpiry, hashApiKey, verifyApiKey } from '../crypto.js';
 import { HttpError } from '../http.js';
@@ -194,17 +194,24 @@ export function registerAuthRoutes(router) {
     const auditTarget = user?.id ?? null;
     // 未注册邮箱与已注册返回完全一致的响应（防账号枚举）；但只给已注册地址真实发码
     if (user) {
-      const code = String(Math.floor(100000 + Math.random() * 900000));
+      // CSPRNG 生成验证码：Math.random 非密码学安全，禁止用于凭据
+      const code = String(randomInt(100000, 1000000));
       // 单码覆盖：同邮箱旧码立即作废
       db.prepare('UPDATE password_resets SET used_at = datetime(\'now\') WHERE email = ? AND used_at IS NULL')
         .run(user.email.toLowerCase());
       db.prepare('INSERT INTO password_resets (email, code_hash, expires_at) VALUES (?, ?, ?)')
         .run(user.email.toLowerCase(), hashApiKey(code), new Date(Date.now() + RESET_CODE_TTL_MS).toISOString());
-      await sendMail({
-        to: user.email,
-        subject: '2fa-hub 密码重置验证码',
-        text: `你的 2fa-hub 密码重置验证码是：${code}\n\n10 分钟内有效，单次使用。如非本人操作请忽略本邮件。`,
-      });
+      try {
+        await sendMail({
+          to: user.email,
+          subject: '2fa-hub 密码重置验证码',
+          text: `你的 2fa-hub 密码重置验证码是：${code}\n\n10 分钟内有效，单次使用。如非本人操作请忽略本邮件。`,
+        });
+      } catch (err) {
+        // 发信失败：不假成功（fail-closed），但把底层技术错误转成可读文案；下同邮箱重发时旧码会被单码覆盖
+        console.error('[2fa-hub] forgot-password mail send failed:', err.message);
+        throw new HttpError(502, '邮件发送暂时不可用，请稍后重试');
+      }
     }
     audit(auditTarget, 'forgot_password_request', `email=${email.toLowerCase()}`, ctx.ip, ctx.ua);
     ctx.json(200, { ok: true, message: '如果该邮箱已注册，重置验证码已发送，请查收（10 分钟内有效）' });
