@@ -211,7 +211,7 @@ async function submit() {
 
         <button
           type="submit"
-          :disabled="busy || (mode === 'register' && turnstileSiteKey && !turnstileToken)"
+          :disabled="busy"
           class="glass-btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-sm disabled:opacity-50"
         >
           <UiIcon v-if="busy" name="loader" size="16" class="animate-spin" />
