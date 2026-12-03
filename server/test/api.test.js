@@ -11,6 +11,7 @@ process.env.PORT = '0';
 
 const { config } = await import('../src/config.js');
 const { db, cleanupTrash } = await import('../src/db.js');
+import { allow as limiterAllow, reset as limiterReset, inspect as limiterBuckets } from '../src/limiter.js';
 const { activeEntries } = await import('../../shared/trash.js');
 const { createAppServer } = await import('../src/http.js');
 const { Router } = await import('../src/http.js');
@@ -240,6 +241,44 @@ test('change-password invalidates old sessions', async () => {
   assert.equal((await client().req('POST', '/api/auth/login', { email: 'cp@test.io', password: 'password789' })).status, 401);
 });
 
+test('change-email requires password and invalidates old sessions', async () => {
+  const c = client();
+  const reg = await c.req('POST', '/api/auth/register', { email: 'ce@test.io', password: 'password789' });
+  assert.equal(reg.status, 201);
+  // 密码错误拒绝 / 非法邮箱拒绝 / 原邮箱不变拒绝
+  assert.equal((await c.req('POST', '/api/auth/change-email', { current: 'wrongwrong', next: 'new@test.io' })).status, 401);
+  assert.equal((await c.req('POST', '/api/auth/change-email', { current: 'password789', next: 'not-an-email' })).status, 400);
+  assert.equal((await c.req('POST', '/api/auth/change-email', { current: 'password789', next: 'ce@test.io' })).status, 400);
+  // 已被占用邮箱拒绝
+  assert.equal((await c.req('POST', '/api/auth/change-email', { current: 'password789', next: 'admin@test.io' })).status, 409);
+  // 独立客户端持旧会话；改邮箱后旧会话必须失效
+  const victim = client();
+  await victim.req('POST', '/api/auth/login', { email: 'ce@test.io', password: 'password789' });
+  const ok = await c.req('POST', '/api/auth/change-email', { current: 'password789', next: 'new@test.io' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.user.email, 'new@test.io');
+  assert.equal((await victim.req('GET', '/api/me')).status, 401);
+  // 新邮箱可登录、旧邮箱被拒
+  assert.equal((await client().req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password789' })).status, 200);
+  assert.equal((await client().req('POST', '/api/auth/login', { email: 'ce@test.io', password: 'password789' })).status, 401);
+});
+
+test('update-profile changes display name', async () => {
+  const c = client();
+  await c.req('POST', '/api/auth/login', { email: 'new@test.io', password: 'password789' });
+  const r = await c.req('POST', '/api/auth/update-profile', { name: 'Alice' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.user.name, 'Alice');
+  // 超长昵称截断到 50 字符
+  const long = await c.req('POST', '/api/auth/update-profile', { name: 'x'.repeat(80) });
+  assert.equal(long.status, 200);
+  assert.ok(long.json.user.name.length <= 50);
+  // 本用例消耗了共享进程内限流配额（register/login per-IP），清掉避免影响后续用例
+  for (const k of Object.keys(limiterBuckets())) {
+    if (k.startsWith('register:127.0.0.1') || k.startsWith('login-ip:127.0.0.1')) limiterReset(k);
+  }
+});
+
 test('admin: disable user -> session rejected; reset password works', async () => {
   const admin = client();
   await admin.req('POST', '/api/auth/login', { email: 'admin@test.io', password: 'password123' });
@@ -276,6 +315,8 @@ test('admin: cannot delete self or last admin; non-admin blocked', async () => {
 });
 
 test('registration closed mode blocks new signups', async () => {
+  const { reset } = await import('../src/limiter.js');
+  reset('register:127.0.0.1'); // 共享 IP 配额被前序用例消耗，先清零再测注册闸
   const admin = client();
   await admin.req('POST', '/api/auth/login', { email: 'admin@test.io', password: 'password123' });
   await admin.req('PUT', '/api/admin/settings', { register_mode: 'closed' });
@@ -722,6 +763,9 @@ test('deleted entries go to trash: restore within 14 days, expired entries are p
 });
 
 test('trash isolation, expired entries, code exclusion, cleanup and migration filtering', async () => {
+  const { reset } = await import('../src/limiter.js');
+  // 共享 IP 的 per-IP 登录闸被前序用例打满会导致本用例登录 429→401，先清零
+  reset('login-ip:127.0.0.1');
   // 迁移候选：垃圾箱条目（无论是否在保留期内）不得进入本地→云端迁移
   const candidates = activeEntries([
     { id: 1, label: 'keep' },

@@ -96,6 +96,18 @@ async function logout() {
             <span class="sm:hidden">管理</span>
           </router-link>
 
+          <router-link
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-all duration-200"
+            :class="route.path === '/settings'
+              ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400 shadow-[inset_0_1px_1px_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]'
+              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/5'"
+            to="/settings"
+          >
+            <UiIcon name="shield" size="14" />
+            <span class="hidden sm:inline">账号设置</span>
+            <span class="sm:hidden">设置</span>
+          </router-link>
+
           <button
             class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-medium text-zinc-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-all duration-200"
             title="退出登录"

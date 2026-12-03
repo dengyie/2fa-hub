@@ -19,3 +19,8 @@ export function allow(key, max, windowMs) {
 export function reset(key) {
   buckets.delete(key);
 }
+
+/** 仅测试用：只读视图，便于断言/清理限流状态 */
+export function inspect() {
+  return buckets;
+}

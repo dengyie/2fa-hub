@@ -138,6 +138,30 @@ export function registerAuthRoutes(router) {
     ctx.json(200, { ok: true });
   });
 
+  router.post('/api/auth/update-profile', authRequired, async (ctx) => {
+    const name = String(ctx.body?.name || '').trim().slice(0, 50);
+    db.prepare('UPDATE users SET name = ?, updated_at = datetime(\'now\') WHERE id = ?')
+      .run(name || ctx.user.email.split('@')[0], ctx.user.id);
+    audit(ctx.user.id, 'update_profile', `name=${name}`, ctx.ip, ctx.ua);
+    ctx.json(200, { user: publicUser({ ...ctx.user, name: name || ctx.user.email.split('@')[0] }) });
+  });
+
+  router.post('/api/auth/change-email', authRequired, async (ctx) => {
+    const { current, next } = ctx.body || {};
+    // 改邮箱属高敏操作：必须先验证当前密码，防会话被劫持后直接改绑
+    if (!verifyPassword(String(current || ''), ctx.user.password_hash)) throw new HttpError(401, 'wrong current password');
+    const email = String(next || '').trim();
+    if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
+    if (email.toLowerCase() === String(ctx.user.email).toLowerCase()) throw new HttpError(400, 'email unchanged');
+    if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'email already registered');
+    // 邮箱是登录标识，同样提升 token_version：其它设备旧会话全部失效，需重新登录
+    db.prepare('UPDATE users SET email = ?, token_version = token_version + 1, updated_at = datetime(\'now\') WHERE id = ?')
+      .run(email, ctx.user.id);
+    audit(ctx.user.id, 'change_email', `${ctx.user.email} -> ${email}`, ctx.ip, ctx.ua);
+    issueSession(ctx, { ...ctx.user, token_version: ctx.user.token_version + 1 });
+    ctx.json(200, { user: publicUser({ ...ctx.user, email }) });
+  });
+
   router.get('/api/bootstrap', async (ctx) => {
     // 前端启动探测：注册是否开放 / 系统是否已初始化 / Cloudflare Turnstile 配置
     const turnstileCfg = getTurnstileConfig();
