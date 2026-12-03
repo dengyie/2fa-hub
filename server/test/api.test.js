@@ -482,7 +482,8 @@ test('forgot-password: 5 wrong code attempts lock the row', async () => {
     // 第 6 次：即便用正确验证码也锁死（attempts>=5；与防枚举口径一致回 400）
     assert.equal((await client().req('POST', '/api/auth/reset-password', { email: 'new@test.io', code: capturedCode, next: 'password999' })).status, 400);
     // 行锁死：正确验证码也不能再消费该行（单码覆盖语义下重发可恢复）
-    const row = db.prepare('SELECT attempts FROM password_resets WHERE email = ?').get('new@test.io');
+    // ⚠️ 须取最新行：表内留着早前用例的旧行（无序查询会撞上 attempts=1 的历史行）
+    const row = db.prepare('SELECT attempts FROM password_resets WHERE email = ? ORDER BY id DESC LIMIT 1').get('new@test.io');
     assert.ok(row.attempts >= 5, `attempts should be >=5, got ${row.attempts}`);
   } finally {
     globalThis.fetch = realSend;
