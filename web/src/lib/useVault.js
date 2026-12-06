@@ -50,19 +50,38 @@ export function useVault(backend, { retentionDays = TRASH_RETENTION_DAYS } = {})
   const ready = ref(false);
   const toast = ref('');
   const toastError = ref(false);
+  const toasts = ref([]);
   const showTrash = ref(false);
   const trashCount = ref(0);
   const trashLoading = ref(false);
   let toastTimer = 0;
+  let toastSeq = 0;
+  const toastTimers = new Map();
+
+  function dismissToast(id) {
+    const timer = toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+    toasts.value = toasts.value.filter((t) => t.id !== id);
+  }
 
   function showToast(msg, isError = false) {
+    const type = typeof isError === 'string' ? isError : (isError ? 'error' : 'success');
+    const errFlag = type === 'error';
     toast.value = msg;
-    toastError.value = isError;
+    toastError.value = errFlag;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast.value = '';
       toastError.value = false;
-    }, isError ? 3200 : 1600);
+    }, errFlag ? 3200 : 1800);
+
+    const id = ++toastSeq;
+    toasts.value = [...toasts.value.slice(-3), { id, message: msg, type }];
+    const t = setTimeout(() => dismissToast(id), errFlag ? 3400 : 2000);
+    toastTimers.set(id, t);
   }
 
   const filtered = computed(() => {
@@ -158,10 +177,25 @@ export function useVault(backend, { retentionDays = TRASH_RETENTION_DAYS } = {})
     const j = i + dir;
     if (j < 0 || j >= list.length) return;
     [list[i], list[j]] = [list[j], list[i]];
-    await run(async () => {
-      await backend.reorder(list);
-      await reload();
-    });
+    const prev = entries.value;
+    entries.value = list;
+    const ok = await run(() => backend.reorder(list));
+    if (!ok) entries.value = prev;
+  }
+
+  // 拖拽排序落盘：支持在筛选视图下将可见子集的重排映射回完整列表对应槽位，避免丢失隐藏条目顺序
+  async function reorderEntries(orderedVisibleList) {
+    const prevEntries = [...entries.value];
+    const visibleIds = new Set(orderedVisibleList.map((e) => e.id));
+    let cursor = 0;
+    const nextEntries = prevEntries.map((e) => (
+      visibleIds.has(e.id) ? orderedVisibleList[cursor++] : e
+    ));
+    entries.value = nextEntries;
+    const ok = await run(() => backend.reorder(nextEntries), '排序已保存');
+    if (!ok) {
+      entries.value = prevEntries;
+    }
   }
 
   async function advanceHotp(e) {
@@ -170,8 +204,8 @@ export function useVault(backend, { retentionDays = TRASH_RETENTION_DAYS } = {})
   }
 
   return {
-    entries, trash, trashCount, trashLoading, filtered, search, ready, toast, toastError, showTrash,
-    retentionDays, showToast, run, reload, refreshTrash,
-    saveEntry, removeEntry, restoreEntry, purgeEntry, emptyTrash, move, advanceHotp,
+    entries, trash, trashCount, trashLoading, filtered, search, ready, toast, toastError, toasts, showTrash,
+    retentionDays, showToast, dismissToast, run, reload, refreshTrash,
+    saveEntry, removeEntry, restoreEntry, purgeEntry, emptyTrash, move, reorderEntries, advanceHotp,
   };
 }

@@ -11,8 +11,21 @@ const props = defineProps({
   now: { type: Number, required: true },
   // 出码即推进计数器（HOTP）：async (entry) => void
   onHotpUse: { type: Function, default: null },
+  isDragging: { type: Boolean, default: false },
+  isJustDropped: { type: Boolean, default: false },
+  draggableEnabled: { type: Boolean, default: false },
 });
 const emit = defineEmits(['edit', 'delete', 'move', 'toast', 'qr']);
+
+function onHandleKeydown(e) {
+  if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    emit('move', -1);
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    emit('move', 1);
+  }
+}
 
 const code = ref('······');
 const remaining = ref(null);
@@ -155,11 +168,19 @@ defineExpose({ copy, code, entry: props.entry });
 <template>
   <LiquidGlass
     variant="none"
-    intensity="regular"
-    :interactive="true"
-    :enableTilt="true"
+    :intensity="isDragging ? 'thick' : 'regular'"
+    :interactive="!isDragging"
+    :enableTilt="!isDragging"
     :maxTilt="3"
-    className="group relative flex flex-col justify-between rounded-2xl sm:rounded-3xl p-4 sm:p-5 h-full transition-all duration-300 hover:border-blue-500/40 dark:hover:border-blue-400/30 hover:shadow-[0_16px_40px_rgba(0,0,0,0.08),inset_0_1px_1px_rgba(255,255,255,0.9)] dark:hover:shadow-[0_20px_50px_rgba(0,0,0,0.45),inset_0_1px_1px_rgba(255,255,255,0.22)]"
+    :className="[
+      'group relative flex flex-col justify-between rounded-2xl sm:rounded-3xl p-4 sm:p-5 h-full transition-all duration-300',
+      isDragging
+        ? 'ring-2 ring-blue-500/50 dark:ring-blue-400/50 bg-white/95 dark:bg-zinc-900/92 shadow-[0_28px_64px_-12px_rgba(37,99,235,0.28),0_16px_38px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.95)] dark:shadow-[0_28px_64px_-12px_rgba(59,130,246,0.32),0_18px_40px_rgba(0,0,0,0.55),inset_0_1px_1px_rgba(255,255,255,0.25)] cursor-grabbing'
+        : isJustDropped
+          ? 'ring-2 ring-blue-500/35 dark:ring-blue-400/35 shadow-[0_14px_38px_rgba(59,130,246,0.22)]'
+          : 'hover:border-blue-500/40 dark:hover:border-blue-400/30 hover:shadow-[0_16px_40px_rgba(0,0,0,0.08),inset_0_1px_1px_rgba(255,255,255,0.9)] dark:hover:shadow-[0_20px_50px_rgba(0,0,0,0.45),inset_0_1px_1px_rgba(255,255,255,0.22)]',
+      draggableEnabled && !isDragging ? 'cursor-grab active:cursor-grabbing' : '',
+    ].join(' ')"
   >
     <!-- 密文损坏的条目：显式标记，只能删除 -->
     <template v-if="entry.decrypt_error">
@@ -174,7 +195,8 @@ defineExpose({ copy, code, entry: props.entry });
           </div>
         </div>
         <button
-          class="p-2 rounded-xl text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+          data-drag-ignore
+          class="p-2 rounded-xl text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
           title="删除损坏条目"
           @click="emit('delete', entry)"
         >
@@ -209,21 +231,27 @@ defineExpose({ copy, code, entry: props.entry });
           </div>
         </div>
 
-        <!-- 悬浮微型工具胶囊栏 -->
-        <div class="flex items-center gap-0.5 p-1 rounded-xl bg-black/5 dark:bg-white/5 border border-white/60 dark:border-white/10 backdrop-blur-sm opacity-80 group-hover:opacity-100 transition-all shadow-2xs">
-          <button class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-white/80 dark:hover:bg-white/10 transition-colors" title="上移" @click="emit('move', -1)">
-            <UiIcon name="arrow-up" size="14" />
+        <!-- 悬浮微型工具胶囊栏：拖拽手柄（支持键盘方向键排序）+ 快捷操作 -->
+        <div class="flex items-center gap-0.5 p-1 rounded-xl bg-black/5 dark:bg-white/5 border border-white/60 dark:border-white/10 backdrop-blur-sm opacity-85 group-hover:opacity-100 transition-all shadow-2xs shrink-0">
+          <button
+            v-if="draggableEnabled"
+            type="button"
+            data-drag-handle
+            class="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/80 dark:hover:bg-white/10 transition-colors touch-none cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+            title="拖动调整顺序（聚焦后可用方向键排序）"
+            aria-label="拖动调整顺序"
+            @keydown="onHandleKeydown"
+          >
+            <UiIcon name="grip-vertical" size="14" />
           </button>
-          <button class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-white/80 dark:hover:bg-white/10 transition-colors" title="下移" @click="emit('move', 1)">
-            <UiIcon name="arrow-down" size="14" />
-          </button>
-          <button class="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/80 dark:hover:bg-white/10 transition-colors" title="导出二维码" @click="emit('qr', entry)">
+          <span v-if="draggableEnabled" class="w-px h-3.5 bg-zinc-300/70 dark:bg-white/10 mx-0.5" aria-hidden="true" />
+          <button data-drag-ignore class="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/80 dark:hover:bg-white/10 transition-colors cursor-pointer" title="导出二维码" @click="emit('qr', entry)">
             <UiIcon name="qr-code" size="14" />
           </button>
-          <button class="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/80 dark:hover:bg-white/10 transition-colors" title="编辑条目" @click="emit('edit', entry)">
+          <button data-drag-ignore class="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/80 dark:hover:bg-white/10 transition-colors cursor-pointer" title="编辑条目" @click="emit('edit', entry)">
             <UiIcon name="pencil" size="14" />
           </button>
-          <button class="p-1.5 rounded-lg text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors" title="删除条目" @click="emit('delete', entry)">
+          <button data-drag-ignore class="p-1.5 rounded-lg text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer" title="删除条目" @click="emit('delete', entry)">
             <UiIcon name="trash" size="14" />
           </button>
         </div>

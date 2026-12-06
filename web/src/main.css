@@ -43,3 +43,11 @@
 .glass-btn-primary {
   @apply relative overflow-hidden rounded-xl border border-blue-400/50 bg-gradient-to-b from-blue-500 to-blue-600 text-white font-semibold shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_4px_16px_rgba(37,99,235,0.3)] transition-all duration-200 hover:from-blue-400 hover:to-blue-500 hover:shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_6px_20px_rgba(37,99,235,0.45)] active:scale-[0.98];
 }
+
+/* 拖拽卡片进行中：全局锁定 grabbing 手型与禁选文本，避免跨缝隙闪烁 */
+html.dragging-2fa-card,
+html.dragging-2fa-card * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}

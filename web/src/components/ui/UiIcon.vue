@@ -3,11 +3,13 @@
 // Icon geometry follows the Tabler Icons visual conventions (MIT licensed): https://github.com/tabler/tabler-icons
 // 复制自 awesome-ui/vue/UiIcon.vue；2fa-hub 追加图标（pencil/trash/plus/search/download/upload/scan/cloud/shield/key/logout/users）遵循同一规范。
 
-type IconName = 'arrow-down'|'arrow-left'|'arrow-right'|'arrow-up'|'check'|'check-circle'|'chevron-down'|'chevron-left'|'chevron-right'|'circle-x'|'code'|'copy'|'eye'|'external-link'|'globe'|'git-branch'|'image'|'layers'|'lock'|'loader'|'moon'|'monitor'|'paperclip'|'refresh'|'sparkles'|'square'|'sun'|'thumbs-down'|'thumbs-up'|'tool'|'x'
+type IconName = 'alert-triangle'|'arrow-down'|'arrow-left'|'arrow-right'|'arrow-up'|'check'|'check-circle'|'chevron-down'|'chevron-left'|'chevron-right'|'circle-x'|'code'|'copy'|'eye'|'external-link'|'globe'|'git-branch'|'grip-vertical'|'image'|'layers'|'lock'|'loader'|'moon'|'monitor'|'paperclip'|'refresh'|'sparkles'|'square'|'sun'|'thumbs-down'|'thumbs-up'|'tool'|'x'
   |'pencil'|'edit'|'trash'|'plus'|'search'|'download'|'upload'|'scan'|'cloud'|'shield'|'key'|'logout'|'users'|'history'|'qr-code'|'restore';
 const props = withDefaults(defineProps<{ name: IconName; size?: number|string; strokeWidth?: number; ariaLabel?: string }>(), { size: 20, strokeWidth: 1.8 });
 const p = (tag: string, attrs: Record<string, string>) => ({ tag, attrs });
 const shapes: Record<IconName, ReturnType<typeof p>[]> = {
+ 'alert-triangle':[p('path',{d:'M12 9v4'}),p('path',{d:'M12 17h.01'}),p('path',{d:'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z'})],
+ 'grip-vertical':[p('circle',{cx:'9',cy:'5',r:'1'}),p('circle',{cx:'9',cy:'12',r:'1'}),p('circle',{cx:'9',cy:'19',r:'1'}),p('circle',{cx:'15',cy:'5',r:'1'}),p('circle',{cx:'15',cy:'12',r:'1'}),p('circle',{cx:'15',cy:'19',r:'1'})],
  restore:[p('path',{d:'M9 5 4 10l5 5'}),p('path',{d:'M4 10h9a6 6 0 0 1 0 12h-2'})],
  history:[p('path',{d:'M12 8v4l2 2'}),p('path',{d:'M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5'})],
  'qr-code':[p('rect',{x:'4',y:'4',width:'6',height:'6',rx:'1'}),p('rect',{x:'14',y:'4',width:'6',height:'6',rx:'1'}),p('rect',{x:'4',y:'14',width:'6',height:'6',rx:'1'}),p('path',{d:'M14 14h3v3h-3zM20 14v3M14 20h6'})],

@@ -1,12 +1,12 @@
 <script setup>
 // 云端保险库：登录用户，条目存服务器（AES-256-GCM 落盘），多端同步
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { store, api } from '../store.js';
 import { useVault, useTicker } from '../lib/useVault.js';
 import { activeEntries } from '@shared/trash.js';
 import { loadLocalVault, wipeLocalVault } from '../lib/localvault.js';
 import { export2FaHubJson, exportOtpauthTxt, download } from '../lib/formats.js';
-import OtpCard from '../components/OtpCard.vue';
+import DraggableOtpGrid from '../components/DraggableOtpGrid.vue';
 import EntryModal from '../components/EntryModal.vue';
 import UploadQrModal from '../components/UploadQrModal.vue';
 import ImportModal from '../components/ImportModal.vue';
@@ -14,6 +14,10 @@ import QrModal from '../components/QrModal.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
 import ApiKeyPanel from '../components/ApiKeyPanel.vue';
 import LiquidGlass from '../components/ui/LiquidGlass.vue';
+import StatusIndicator from '../components/ui/StatusIndicator.vue';
+import AnimatedCounter from '../components/ui/AnimatedCounter.vue';
+import EmptyState from '../components/ui/EmptyState.vue';
+import ToastStack from '../components/ui/ToastStack.vue';
 import TrashPanel from '../components/TrashPanel.vue';
 
 const now = useTicker();
@@ -64,20 +68,13 @@ const displayList = computed(() => {
 
 const searchInputRef = ref(null);
 const exportWrapperRef = ref(null);
-const cardRefs = ref({});
-
-watch(displayList, () => {
-  cardRefs.value = {};
-});
+const gridRef = ref(null);
 
 // 回车快速提取：搜索框输入时按 Enter 直接复制首个匹配项验证码
 function handleSearchEnter() {
   if (displayList.value.length > 0) {
     const first = displayList.value[0];
-    const comp = cardRefs.value[first.id];
-    if (comp?.copy) {
-      comp.copy();
-    }
+    gridRef.value?.copyEntry(first.id);
   }
 }
 
@@ -241,13 +238,20 @@ function doExport(kind) {
         <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-zinc-100">
           云端保险库
         </h1>
-        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-          AES-256 加密同步
-        </span>
+        <StatusIndicator status="online" label="AES-256 加密同步" className="py-0.5 px-2.5 text-xs" />
       </div>
-      <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-        共 {{ v.entries.value.length }} 个密钥安全托管
+      <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-1 flex items-center flex-wrap gap-x-1.5">
+        <span>共</span>
+        <AnimatedCounter
+          v-if="v.ready.value"
+          :key="v.entries.value.length"
+          :target="v.entries.value.length"
+          :duration="500"
+          className="font-semibold text-zinc-700 dark:text-zinc-200"
+        />
+        <span v-else class="font-semibold">0</span>
+        <span>个密钥安全托管</span>
+        <span v-if="v.entries.value.length > 1" class="hidden sm:inline text-zinc-400 dark:text-zinc-500">· 卡片支持自由拖拽排序</span>
         <span v-if="v.search.value" class="text-blue-500 font-semibold">（搜索匹配 {{ displayList.length }} 项）</span>
       </p>
     </div>
@@ -367,17 +371,20 @@ function doExport(kind) {
     </div>
   </div>
 
-  <!-- 条目网格布局 -->
-  <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5" v-if="v.ready.value">
-    <OtpCard
-      v-for="e in displayList" :key="e.id"
-      :ref="(el) => { if (el) cardRefs[e.id] = el; }"
-      :entry="e" :now="now"
-      :on-hotp-use="v.advanceHotp"
-      @edit="editing = $event" @delete="v.removeEntry" @toast="v.showToast" @move="(d) => v.move(e, d)"
-      @qr="qrEntry = $event"
-    />
-  </div>
+  <!-- 自由拖拽 2FA 卡片网格布局 -->
+  <DraggableOtpGrid
+    v-if="v.ready.value && displayList.length > 0"
+    ref="gridRef"
+    :entries="displayList"
+    :now="now"
+    :on-hotp-use="v.advanceHotp"
+    @reorder="v.reorderEntries"
+    @move="(entry, d) => v.move(entry, d)"
+    @edit="editing = $event"
+    @delete="v.removeEntry"
+    @toast="v.showToast"
+    @qr="qrEntry = $event"
+  />
 
   <!-- 搜索无结果 -->
   <LiquidGlass
@@ -385,14 +392,15 @@ function doExport(kind) {
     variant="card"
     intensity="light"
     :interactive="false"
-    className="text-center py-12 px-4 my-4"
+    className="my-4 p-0"
   >
-    <div class="w-11 h-11 rounded-2xl bg-zinc-200/50 dark:bg-zinc-800/50 flex items-center justify-center mx-auto mb-2.5 text-zinc-400">
-      <UiIcon name="search" size="22" />
-    </div>
-    <p class="font-bold text-zinc-800 dark:text-zinc-200">未找到匹配条目</p>
-    <p class="text-xs text-zinc-400 dark:text-zinc-500 mt-1">没有包含「{{ v.search.value }}」的服务或账户</p>
-    <button class="glass-btn mt-3 text-xs px-3 py-1.5" @click="v.search.value = ''">清除搜索关键词</button>
+    <EmptyState
+      icon="search"
+      title="未找到匹配条目"
+      :description="`没有包含「${v.search.value}」的服务或账户`"
+      action-label="清除搜索关键词"
+      @action="v.search.value = ''"
+    />
   </LiquidGlass>
 
   <!-- 保险库完全为空 -->
@@ -401,15 +409,14 @@ function doExport(kind) {
     variant="card"
     intensity="light"
     :interactive="false"
-    className="text-center py-16 px-4 my-4"
+    className="text-center pb-12 pt-2 px-4 my-4"
   >
-    <div class="w-14 h-14 rounded-3xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto mb-3.5 shadow-inner">
-      <UiIcon name="cloud" size="28" />
-    </div>
-    <h3 class="font-bold text-base text-zinc-900 dark:text-zinc-100 mb-1">云端保险库暂无密钥</h3>
-    <p class="text-xs text-zinc-400 dark:text-zinc-500 max-w-sm mx-auto mb-6 leading-relaxed">
-      所有数据均使用 AES-256-GCM 独立加密后安全落盘。<br />点击下方快捷入口立即开始添加或导入。
-    </p>
+    <EmptyState
+      icon="cloud"
+      title="云端保险库暂无密钥"
+      description="所有数据均使用 AES-256-GCM 独立加密后安全落盘。点击下方快捷入口立即开始添加或导入。"
+      className="pb-5"
+    />
     <div class="flex items-center justify-center gap-3 flex-wrap">
       <button class="glass-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer" @click="editing = {}">
         <UiIcon name="plus" size="15" class="inline mr-1" />手工添加密钥
@@ -448,20 +455,6 @@ function doExport(kind) {
     @empty="v.emptyTrash"
   />
 
-  <!-- 浮动 Liquid Glass Toast 提示 -->
-  <LiquidGlass
-    v-if="v.toast.value"
-    variant="capsule"
-    intensity="thick"
-    :interactive="false"
-    className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 shadow-2xl border text-sm font-semibold"
-    :class="v.toastError.value
-      ? 'border-red-500/40 text-red-600 dark:text-red-400 bg-white/95 dark:bg-zinc-900/95'
-      : 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-white/95 dark:bg-zinc-900/95'"
-  >
-    <span class="inline-flex items-center gap-2">
-      <UiIcon :name="v.toastError.value ? 'circle-x' : 'check'" size="15" />
-      {{ v.toast.value }}
-    </span>
-  </LiquidGlass>
+  <!-- 通知栈 (awesome-ui ToastStack) -->
+  <ToastStack :toasts="v.toasts.value" :duration="0" @dismiss="v.dismissToast" />
 </template>
