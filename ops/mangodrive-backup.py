@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""2fa-hub 整库备份 → MangoDrive（公网 REST，每日 cron）。
+"""2fa-hub 整库备份 → MangoDrive（mesh 优先、公网回落 REST，每日 cron）。
 
 契约：Note/Infra/MangoDrive 业务方接入指南 + MangoDrive API 服务化契约
 - PUT /api/fs/put（POST 会命中 Web 页路由）+ File-Path URL 转义 + As-Task: false
@@ -8,25 +8,33 @@
 - 存在性/保留清理探测用 fs/list（勿 fs/get，避免服务端 WARN 假警报）
 - 完整性校验唯一可靠路径 = raw_url 回读实测（sign 是直链签名非 sha256）
 
-备份内容：数据卷 2fa-hub_2fahub-data 整体（2fa-hub.db + wal/shm + .master_key）。
+备份内容：一致快照（容器内 `VACUUM INTO` 生成的 `2fa-hub.db` + `.master_key`）。
 ⚠️ 卷名必须带 compose 项目前缀，写裸 2fahub-data 会静默备到空孤儿卷。
+⚠️ 活库不能直接 tar db+wal+shm（三文件顺序读非原子，并发写会撕裂）。容器在跑时走
+   `node:sqlite` VACUUM INTO 得一致副本；容器未跑时回落整卷 tar（无写入即安全）。
 """
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BASE = "https://api-drive.mangoqwq.com/api"
+CHANNELS = ["http://10.144.144.24:5244/api", "https://api-drive.mangoqwq.com/api"]
+ACTIVE_BASE = CHANNELS[0]
 UA = "Mozilla/5.0 (MangoDrive-consumer; 2fa-hub-backup)"
 HOME = Path.home()
 DIR = HOME / "2fa-hub" / "mangodrive"
 LOCAL_DIR = HOME / "2fa-hub" / "backups"
 VOLUME = "2fa-hub_2fahub-data"  # compose 项目前缀必须带，裸名=空孤儿卷
+CONTAINER = "2fa-hub"
+SNAP = ".backup-snap.db"  # VACUUM INTO 一致性副本（卷内临时文件，打包后即删）
 KEEP = 14  # 云端滚动保留份数（每日一份 ≈ 14 天）
 KEEP_LOCAL = 3  # 本地兜底份数（磁盘 68% 占用，只留少量）
 
@@ -47,9 +55,26 @@ def request(path, payload=None, token=None, method=None, raw_headers=None, data=
     if raw_headers:
         headers.update(raw_headers)
     body = data if data is not None else (json.dumps(payload).encode() if payload is not None else None)
-    req = urllib.request.Request(BASE + path, data=body, headers=headers, method=method)
-    resp = urllib.request.urlopen(req, timeout=120)
-    return json.loads(resp.read())
+    global ACTIVE_BASE
+    last_error = None
+    bases = [ACTIVE_BASE] + [base for base in CHANNELS if base != ACTIVE_BASE]
+    for base in bases:
+        req = urllib.request.Request(base + path, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                if base != ACTIVE_BASE:
+                    log(f"channel switched to {base.split('/')[2]}")
+                ACTIVE_BASE = base
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                raise
+            last_error = e
+            log(f"request channel failed ({base.split('/')[2]}): HTTP {e.code}")
+        except urllib.error.URLError as e:
+            last_error = e
+            log(f"request channel failed ({base.split('/')[2]}): {e}")
+    raise last_error
 
 
 def authed_call(path, payload=None, method=None, raw_headers=None, data=None):
@@ -80,17 +105,76 @@ def login():
     log("login ok")
 
 
-def snapshot_volume(archive: Path) -> int:
-    """数据卷一致快照（db+wal/shm+master_key 整集合，还原时三件套一起回放）。
+def _container_running() -> bool:
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER],
+                             capture_output=True, text=True, check=True)
+        return out.stdout.strip() == "true"
+    except subprocess.CalledProcessError:
+        return False
 
-    ⚠️ 卷名必须带 compose 项目前缀 2fa-hub_2fahub-data，裸 2fahub-data=空孤儿卷。
-    """
-    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["docker", "run", "--rm", "-v", f"{VOLUME}:/data:ro", "-v", f"{LOCAL_DIR}:/backup",
-         "alpine", "tar", "czf", f"/backup/{archive.name}", "-C", "/data", "."],
-        check=True,
+
+def _vacuum_snapshot() -> None:
+    """容器内 VACUUM INTO 生成一致性副本（WAL 活跃下也得到一致快照）。"""
+    code = (
+        'const {DatabaseSync}=require("node:sqlite");'
+        'const d=new DatabaseSync("/data/2fa-hub.db");'
+        f'd.exec("VACUUM INTO \\x27/data/{SNAP}\\x27");'
+        'd.close();'
     )
+    subprocess.run(["docker", "exec", CONTAINER, "node", "-e", code], check=True)
+
+
+def _clear_vacuum_snapshot() -> None:
+    subprocess.run(["docker", "exec", CONTAINER, "sh", "-c", f"rm -f /data/{SNAP}"],
+                   check=False, capture_output=True)
+
+
+def snapshot_volume(archive: Path) -> int:
+    """整库一致快照：db 一致副本 + .master_key。
+
+    - 容器在跑：VACUUM INTO 一致副本 → 只打包 2fa-hub.db + .master_key（不含撕裂中的 wal/shm）
+    - 容器未跑：回落整卷 tar（无并发写，天然一致）
+    还原：解包覆写 /data（db + .master_key），删掉旧 -wal/-shm，再 up -d。
+    """
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    LOCAL_DIR.chmod(0o700)
+    consistent = False
+    work = None
+    try:
+        if _container_running():
+            try:
+                _vacuum_snapshot()
+                consistent = True
+                log("consistent snapshot via VACUUM INTO")
+            except subprocess.CalledProcessError as e:
+                log(f"VACUUM INTO failed ({e}), fallback to full-volume tar")
+        if consistent:
+            work = Path(tempfile.mkdtemp(prefix="2fahub-snap-"))
+            work.chmod(0o700)
+            subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{VOLUME}:/data:ro", "-v", f"{work}:/out",
+                 "alpine", "sh", "-c",
+                 f"cp /data/{SNAP} /out/2fa-hub.db && cp /data/.master_key /out/.master_key"],
+                check=True,
+            )
+            subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{work}:/out:ro", "-v", f"{LOCAL_DIR}:/backup",
+                 "alpine", "tar", "czf", f"/backup/{archive.name}", "-C", "/out", "."],
+                check=True,
+            )
+        else:
+            subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{VOLUME}:/data:ro", "-v", f"{LOCAL_DIR}:/backup",
+                 "alpine", "tar", "czf", f"/backup/{archive.name}", "-C", "/data", "."],
+                check=True,
+            )
+    finally:
+        _clear_vacuum_snapshot()
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+    os.chown(archive, 0, 0)
+    archive.chmod(0o600)
     size = archive.stat().st_size
     if size < 2048:  # 空孤儿卷坑的兜底哨兵：真实库+密钥远大于 2KB
         raise SystemExit(f"snapshot suspiciously small: {size}B (疑似备到空卷)")
@@ -103,9 +187,8 @@ def upload(archive: Path, rel: str):
         "Authorization": TOKEN, "File-Path": fp, "As-Task": "false",
         "Content-Type": "application/octet-stream", "User-Agent": UA,
     }
-    req = urllib.request.Request(BASE + "/fs/put", data=archive.read_bytes(),
-                                 headers=headers, method="PUT")
-    r = json.loads(urllib.request.urlopen(req, timeout=300).read())
+    r = request("/fs/put", token=TOKEN, method="PUT", raw_headers=headers,
+                data=archive.read_bytes())
     if r.get("code") != 200:
         raise SystemExit(f"upload failed: {r}")
 
@@ -148,6 +231,7 @@ def retention():
 
 
 def local_retention():
+    os.chmod(LOCAL_DIR, 0o700)
     olds = sorted(LOCAL_DIR.glob("2fahub-*.tar.gz"))
     for old in olds[:-KEEP_LOCAL] if len(olds) > KEEP_LOCAL else []:
         old.unlink()
